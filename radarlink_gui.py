@@ -43,6 +43,35 @@ def local_ips():
     return sorted(ips) or ["127.0.0.1"]
 
 
+def public_ipv6():
+    """Global IPv6 addresses usable by remote viewers (skips Windows' daily-changing
+    'Temporary' privacy addresses, link-local fe80:: and private fd00::/8)."""
+    ips = []
+    if sys.platform.startswith("win"):
+        try:
+            out = subprocess.run(["netsh", "interface", "ipv6", "show", "addresses"],
+                                 capture_output=True, text=True, timeout=5,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[0] in ("Dhcp", "Public") and parts[1] == "Preferred":
+                    ip = parts[-1].split("%")[0]
+                    if ip[:1] in ("2", "3") and ip not in ips:
+                        ips.append((0 if parts[0] == "Dhcp" else 1, ip))  # Dhcp = most stable
+            ips = [ip for _, ip in sorted(ips)]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not ips:
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+                ip = info[4][0].split("%")[0]
+                if ip[:1] in ("2", "3") and ip not in ips:
+                    ips.append(ip)
+        except OSError:
+            pass
+    return ips
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -193,7 +222,9 @@ class App(tk.Tk):
         r = 0
         ttk.Label(t, text="Listen address").grid(row=r, column=0, sticky="w")
         ttk.Combobox(t, width=16, textvariable=self.var("host", cfg),
-                     values=["0.0.0.0"] + local_ips()).grid(row=r, column=1, sticky="w"); r += 1
+                     values=["0.0.0.0"] + local_ips() + public_ipv6()).grid(row=r, column=1, sticky="w"); r += 1
+        ttk.Label(t, text="0.0.0.0 = all addresses, IPv4 + IPv6", foreground="#555"
+                  ).grid(row=r, column=0, columnspan=2, sticky="w"); r += 1
         ttk.Label(t, text="Port").grid(row=r, column=0, sticky="w")
         ttk.Entry(t, width=8, textvariable=self.var("port", cfg)).grid(row=r, column=1, sticky="w"); r += 1
         ttk.Checkbutton(t, text="Require login",
@@ -203,7 +234,7 @@ class App(tk.Tk):
         ttk.Label(t, text="Password").grid(row=r, column=0, sticky="w")
         ttk.Entry(t, width=16, show="•", textvariable=self.var("password", cfg)).grid(row=r, column=1, sticky="w"); r += 1
         ttk.Label(t, text="Remote viewers open:", foreground="#555").grid(row=r, column=0, columnspan=2, sticky="w", pady=(10, 0)); r += 1
-        self.txt_urls = tk.Text(t, height=5, width=34, relief="flat", bg=self.cget("bg"))
+        self.txt_urls = tk.Text(t, height=7, width=46, relief="flat", bg=self.cget("bg"))
         self.txt_urls.grid(row=r, column=0, columnspan=2, sticky="w"); r += 1
         for k in ("host", "port"):
             self.v[k].trace_add("write", lambda *_: self.show_urls())
@@ -340,8 +371,8 @@ class App(tk.Tk):
     def urls(self):
         host = self.v["host"].get()
         port = self.v["port"].get()
-        hosts = local_ips() if host in ("0.0.0.0", "") else [host]
-        return [f"http://{h}:{port}/" for h in hosts]
+        hosts = local_ips() + public_ipv6() if host in ("0.0.0.0", "::", "") else [host.strip("[]")]
+        return [f"http://[{h}]:{port}/" if ":" in h else f"http://{h}:{port}/" for h in hosts]
 
     def show_urls(self):
         self.txt_urls.config(state="normal"); self.txt_urls.delete("1.0", "end")
