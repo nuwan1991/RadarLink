@@ -10,7 +10,7 @@ Captures frames with OpenCV and serves them over HTTP:
   /status     JSON status
 Optional: saves periodic snapshots to disk (log/archive).
 """
-import argparse, base64, datetime, json, os, sys, threading, time
+import argparse, base64, datetime, json, os, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
@@ -227,11 +227,42 @@ def list_devices(maxn=10):
         cap.release()
 
 
+class DualStackServer(ThreadingHTTPServer):
+    """Listens on IPv6 and IPv4 at once (IPv4 clients arrive as ::ffff:a.b.c.d)."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except (AttributeError, OSError):
+            pass
+        super().server_bind()
+
+
+class IPv6Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def make_server(host, port, handler):
+    """'0.0.0.0', '::' or '' = all addresses, IPv4 + IPv6 (falls back to IPv4 only
+    if IPv6 is unavailable). Any other address = listen on that address only."""
+    if host in ("", "0.0.0.0", "::"):
+        if socket.has_ipv6:
+            try:
+                return DualStackServer(("::", port), handler)
+            except OSError as e:
+                print(f"[!] IPv6 not available ({e}); listening on IPv4 only")
+        return ThreadingHTTPServer(("0.0.0.0", port), handler)
+    if ":" in host:
+        return IPv6Server((host.strip("[]"), port), handler)
+    return ThreadingHTTPServer((host, port), handler)
+
+
 def start_server(a):
     """Start capture + HTTP server in background threads. Returns (grabber, httpd, stats)."""
     g = Grabber(a); g.start()
     stats = {"clients": 0}
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(g, a, stats))
+    srv = make_server(a.host, a.port, make_handler(g, a, stats))
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return g, srv, stats
@@ -254,7 +285,7 @@ def main():
     p.add_argument("--scale", type=float, default=1.0, help="resize factor to save bandwidth, e.g. 0.75")
     p.add_argument("--crop", type=int, nargs=4, metavar=("X", "Y", "W", "H"), help="crop region")
     p.add_argument("--timestamp", action="store_true", help="overlay UTC timestamp")
-    p.add_argument("--host", default="0.0.0.0"); p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--host", default="0.0.0.0", help="0.0.0.0 = all IPv4 + IPv6 addresses"); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--user"); p.add_argument("--password", default="")
     p.add_argument("--save-dir", help="folder for periodic snapshots")
     p.add_argument("--save-every", type=float, default=60, help="seconds between saved snapshots")
@@ -265,9 +296,10 @@ def main():
 
     g = Grabber(a); g.start()
     stats = {"clients": 0}
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(g, a, stats))
+    srv = make_server(a.host, a.port, make_handler(g, a, stats))
     srv.daemon_threads = True
-    print(f"[+] RadarLink serving on http://{a.host}:{a.port}/  (stream: /stream, snapshot: /snapshot)")
+    where = "all IPv4 + IPv6 addresses" if srv.address_family == socket.AF_INET6 and a.host in ("", "0.0.0.0", "::") else a.host
+    print(f"[+] RadarLink serving on port {a.port} ({where})  (stream: /stream, snapshot: /snapshot)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
