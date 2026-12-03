@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+radar_log/
+snapshots/
+*.avi
