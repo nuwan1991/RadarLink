@@ -9,15 +9,32 @@ Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture ca
 - Bandwidth control (frame rate, JPEG quality, scale) — suitable for VSAT links
 - Basic password protection
 - Automatic reconnect if the capture card or video signal is lost
+- **Configuration window** with live preview, device detection, bandwidth presets and status
+
+![RadarLink window](docs/screenshot.png)
 
 ## Install (Windows, radar-side PC)
 1. Install Python 3 from python.org (tick **Add Python to PATH**).
 2. Put all files in one folder, e.g. `C:\RadarLink`.
 3. Right-click `install.bat` → **Run as administrator** (installs OpenCV, opens firewall port 8080, lists capture devices).
-4. Edit `start_radarlink.bat`: set `DEVICE=` to the capture card number and change the password.
-5. Run `start_radarlink.bat`.
+4. Double-click `start_radarlink.bat` to open the RadarLink window.
+5. **Capture** tab: press **Detect**, pick the capture card number and resolution.
+   **Network** tab: change the password. Then press **▶ Start streaming**.
+6. Optional: **Archive & System** tab → *Run RadarLink when Windows starts* + *Start streaming automatically*.
 
-## Manual usage
+Settings are saved in `radarlink_config.json`. `start_radarlink_console.bat` runs without a window (command-line mode).
+
+## The window
+| Area | What it does |
+|---|---|
+| Top buttons | Start / Stop, Apply (restart with new settings), Save, open web viewer, save snapshot; LIVE / NO SIGNAL indicator |
+| Capture tab | Device detection & selection, resolution, MJPG mode, crop region |
+| Stream tab | Frame rate, JPEG quality, scale, timestamp (apply live), bandwidth presets LAN / Normal / VSAT |
+| Network tab | Listen address, port, login, and the addresses remote viewers should open |
+| Archive & System tab | Snapshot archive folder & interval, autostart, run at Windows startup |
+| Status bar | Input resolution, fps, frame size, estimated bandwidth per viewer, viewers connected |
+
+## Command-line usage (no window)
 ```bash
 pip install -r requirements.txt
 python radarlink_server.py --list

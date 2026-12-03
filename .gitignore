@@ -3,3 +3,4 @@ __pycache__/
 radar_log/
 snapshots/
 *.avi
+radarlink_config.json

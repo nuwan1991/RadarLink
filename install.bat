@@ -8,5 +8,5 @@ echo.
 echo Capture devices found:
 python "%~dp0radarlink_server.py" --list
 echo.
-echo Done. Edit start_radarlink.bat to set the device number, then run it.
+echo Done. Double-click start_radarlink.bat to open RadarLink.
 pause

@@ -29,6 +29,14 @@ class Grabber(threading.Thread):
         self.connected = False
         self.last_frame_time = 0.0
         self.fps = 0.0
+        self.frame = None          # latest processed frame (for local preview)
+        self.resolution = (0, 0)
+        self.stop_event = threading.Event()
+
+    def stop(self):
+        self.stop_event.set()
+        with self.cond:
+            self.cond.notify_all()
 
     def open(self):
         backend = cv2.CAP_ANY
@@ -48,18 +56,19 @@ class Grabber(threading.Thread):
     def run(self):
         interval = 1.0 / self.a.fps
         last_save = 0.0
-        while True:
+        while not self.stop_event.is_set():
             cap = self.open()
             if not cap.isOpened():
                 print(f"[!] Cannot open capture device {self.a.device}, retrying in 3s")
                 self.connected = False
-                time.sleep(3)
+                self.stop_event.wait(3)
                 continue
             w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)); h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             print(f"[+] Capture device {self.a.device} opened at {w}x{h}")
             self.connected = True
+            self.resolution = (w, h)
             fails, t_prev, last_sent = 0, time.time(), 0.0
-            while True:
+            while not self.stop_event.is_set():
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     fails += 1
@@ -73,6 +82,7 @@ class Grabber(threading.Thread):
                 if now - last_sent < interval:
                     continue  # keep draining the buffer, but throttle output
                 last_sent = now
+                interval = 1.0 / max(self.a.fps, 0.1)   # settings may change live
                 if self.a.crop:
                     x, y, cw, ch = self.a.crop
                     frame = frame[y:y + ch, x:x + cw]
@@ -91,6 +101,7 @@ class Grabber(threading.Thread):
                 data = buf.tobytes()
                 with self.cond:
                     self.jpeg = data
+                    self.frame = frame
                     self.frame_id += 1
                     dt = now - t_prev
                     self.fps = 0.9 * self.fps + 0.1 * (1.0 / dt if dt > 0 else 0)
@@ -102,7 +113,7 @@ class Grabber(threading.Thread):
                     self.save(data)
             cap.release()
             self.connected = False
-            time.sleep(1)
+            self.stop_event.wait(1)
 
     def save(self, data):
         d = datetime.datetime.utcnow()
@@ -189,7 +200,7 @@ def make_handler(grabber, args, stats):
                 stats["clients"] += 1
                 last = -1
                 try:
-                    while True:
+                    while not grabber.stop_event.is_set():
                         fid, jpg = grabber.wait_frame(last)
                         if jpg is None or fid == last:
                             continue
@@ -214,6 +225,22 @@ def list_devices(maxn=10):
             ok, f = cap.read()
             print(f"  device {i}: {'OK ' + str(f.shape[1]) + 'x' + str(f.shape[0]) if ok else 'opens, no frame'}")
         cap.release()
+
+
+def start_server(a):
+    """Start capture + HTTP server in background threads. Returns (grabber, httpd, stats)."""
+    g = Grabber(a); g.start()
+    stats = {"clients": 0}
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(g, a, stats))
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return g, srv, stats
+
+
+def stop_server(g, srv):
+    g.stop()
+    srv.shutdown()
+    srv.server_close()
 
 
 def main():
