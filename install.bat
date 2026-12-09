@@ -4,6 +4,7 @@ where python >nul 2>nul || (echo Python not found. Install from https://www.pyth
 python -m pip install --upgrade pip
 python -m pip install -r "%~dp0requirements.txt"
 netsh advfirewall firewall add rule name="RadarLink 8080" dir=in action=allow protocol=TCP localport=8080
+netsh advfirewall firewall add rule name="RadarLink NMEA 10110" dir=in action=allow protocol=TCP localport=10110
 echo.
 echo Capture devices found:
 python "%~dp0radarlink_server.py" --list
