@@ -10,6 +10,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import cv2
 import radarlink_server as rs
+import radarlink_serial as rser
 
 APP = "RadarLink"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,6 +23,7 @@ DEFAULTS = {
     "host": "0.0.0.0", "port": 8080, "auth": True, "user": "radar", "password": "changeme",
     "save_on": False, "save_dir": os.path.join(HERE, "radar_log"), "save_every": 60.0,
     "autostart": False, "verbose": False,
+    "serial_on": False, "serial_port": "", "serial_baud": 38400, "nmea_port": 10110,
 }
 RESOLUTIONS = ["640x480", "800x600", "1024x768", "1280x720", "1280x1024",
                "1366x768", "1600x1200", "1920x1080"]
@@ -134,6 +136,9 @@ class App(tk.Tk):
             device=c["device"], width=c["width"], height=c["height"], mjpg=c["mjpg"],
             fps=c["fps"], quality=c["quality"], scale=c["scale"], timestamp=c["timestamp"],
             crop=[c["crop_x"], c["crop_y"], c["crop_w"], c["crop_h"]] if c["crop_on"] else None,
+            crop_box=[c["crop_x"], c["crop_y"], c["crop_w"], c["crop_h"]],
+            serial_on=c["serial_on"], serial_port=c["serial_port"], serial_baud=c["serial_baud"],
+            nmea_port=c["nmea_port"], config_path=CONFIG,
             host=c["host"], port=c["port"],
             user=c["user"] if c["auth"] and c["user"] else None, password=c["password"],
             save_dir=c["save_dir"] if c["save_on"] else None, save_every=c["save_every"],
@@ -260,6 +265,32 @@ class App(tk.Tk):
         ttk.Checkbutton(t, text="Verbose HTTP log (console)",
                         variable=self.var("verbose", cfg, tk.BooleanVar)).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
 
+        # --- Serial (radar NMEA data) tab
+        t = ttk.Frame(nb, padding=8); nb.add(t, text="Serial")
+        r = 0
+        ttk.Checkbutton(t, text="Read radar serial data (NMEA)",
+                        variable=self.var("serial_on", cfg, tk.BooleanVar)).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        ttk.Label(t, text="Serial port").grid(row=r, column=0, sticky="w")
+        self.cb_port = ttk.Combobox(t, width=10, textvariable=self.var("serial_port", cfg))
+        self.cb_port.grid(row=r, column=1, sticky="w")
+        ttk.Button(t, text="Find", command=self.find_ports).grid(row=r, column=2, padx=4); r += 1
+        self.lbl_ports = ttk.Label(t, text="", foreground="#555", wraplength=260)
+        self.lbl_ports.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        ttk.Label(t, text="Baud rate").grid(row=r, column=0, sticky="w")
+        ttk.Combobox(t, width=10, textvariable=self.var("serial_baud", cfg),
+                     values=[str(b) for b in rser.BAUD_RATES]).grid(row=r, column=1, sticky="w"); r += 1
+        ttk.Label(t, text="NMEA TCP port").grid(row=r, column=0, sticky="w")
+        ttk.Entry(t, width=8, textvariable=self.var("nmea_port", cfg)).grid(row=r, column=1, sticky="w"); r += 1
+        ttk.Button(t, text="Apply serial settings", command=self.apply_serial
+                   ).grid(row=r, column=0, columnspan=3, sticky="w", pady=6); r += 1
+        self.lbl_serial = ttk.Label(t, text="", foreground="#333", wraplength=280, justify="left")
+        self.lbl_serial.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        ttk.Label(t, text="Radar output is usually 38400 baud (IEC 61162-2) or 4800 (IEC 61162-1). "
+                          "Read-only: nothing is ever sent to the radar. A TCP port change needs Apply (restart).",
+                  foreground="#555", wraplength=280, justify="left").grid(row=r, column=0, columnspan=3, sticky="w", pady=6)
+        if not rser.HAVE_SERIAL:
+            self.lbl_serial.config(text="pyserial is not installed - run install.bat")
+
         # --- Preview + status (right)
         pv = ttk.LabelFrame(right, text="Preview", padding=2); pv.pack(fill="both", expand=True)
         self.canvas = tk.Label(pv, bg="black", fg="#9f9", text="Not streaming\n\nPress ▶ Start streaming",
@@ -282,11 +313,14 @@ class App(tk.Tk):
         val.grid(row=r, column=2)
 
         def upd(*_):
-            x = round(round(var.get() / step) * step, 2)
+            try:
+                x = round(round(var.get() / step) * step, 2)
+            except tk.TclError:
+                return
             val.config(text=f"{x:g}")
             self.live_update()
-        ttk.Scale(parent, from_=lo, to=hi, variable=var, length=150,
-                  command=lambda *_: upd()).grid(row=r, column=1, pady=3)
+        ttk.Scale(parent, from_=lo, to=hi, variable=var, length=150).grid(row=r, column=1, pady=3)
+        var.trace_add("write", upd)        # also fires when the web page changes the value
         upd()
 
     # ---------- actions ----------
@@ -342,6 +376,7 @@ class App(tk.Tk):
             return
         try:
             self.g, self.srv, self.stats = rs.start_server(self.to_args(cfg))
+            self.seen_version = 0
         except OSError as e:
             self.g = None
             messagebox.showerror(APP, f"Cannot start server on port {cfg['port']}:\n{e}")
@@ -422,9 +457,63 @@ class App(tk.Tk):
         messagebox.showinfo(APP, "RadarLink will open and start streaming when Windows starts.\n"
                                  f"(To undo, delete {path})")
 
+    def find_ports(self):
+        ports = rser.list_ports()
+        self.cb_port.config(values=[p for p, _ in ports])
+        self.lbl_ports.config(text="Found → " + ", ".join(f"{p} ({d})" for p, d in ports)
+                              if ports else "No serial ports found - is the USB-serial adapter plugged in?")
+        usb = [p for p, d in ports if "usb" in d.lower()]    # the radar adapter, not Bluetooth etc.
+        if usb and not self.v["serial_port"].get():
+            self.v["serial_port"].set(usb[0])
+
+    def apply_serial(self):
+        cfg = self.save_cfg(quiet=True)
+        if not cfg:
+            return
+        if not self.g:
+            self.set_status("Serial settings saved - they apply when streaming starts"); return
+        if cfg["nmea_port"] != self.g.a.nmea_port:
+            self.apply(); return                      # TCP port change needs a full restart
+        try:
+            rs.apply_settings(self.g.a, self.g, self.stats["hub"], self.stats,
+                              {k: cfg[k] for k in ("serial_on", "serial_port", "serial_baud")})
+            self.seen_version = self.stats["version"]
+            self.set_status("Serial settings applied")
+        except ValueError as e:
+            messagebox.showerror(APP, str(e))
+
+    def sync_from_web(self):
+        """Settings changed on the web page: copy them into the window."""
+        for k, v in rs.current_settings(self.g.a).items():
+            if k in self.v:
+                self.v[k].set(v)
+        self.cb_res.set(f"{self.g.a.width}x{self.g.a.height}")
+        self.set_status("Settings changed from the web page")
+
+    def show_serial(self):
+        hub = self.stats.get("hub") if self.g and self.stats else None
+        if not hub or time.time() - getattr(self, "_serial_t", 0) < 1:
+            return
+        self._serial_t = time.time()
+        st = hub.status()
+        if not st["enabled"]:
+            txt = "Serial: disabled"
+        else:
+            targets, _ = hub.state.snapshot_targets()
+            txt = (f"Serial {st['port']} @ {st['baud']}: {'CONNECTED' if st['connected'] else 'not connected'}\n"
+                   f"{st['sentences']} sentences ({st['bad_checksum']} bad), {st['rate']}/s, "
+                   f"{len(targets)} targets\nTypes: {' '.join(st['types']) or '-'}\n"
+                   f"NMEA TCP port {st['tcp_port']}: {st['tcp_clients']} clients"
+                   + (f"\n{st['error']}" if st['error'] else ""))
+        self.lbl_serial.config(text=txt)
+
     # ---------- periodic update ----------
     def tick(self):
         g = self.g
+        if g and self.stats.get("version", 0) != getattr(self, "seen_version", 0):
+            self.seen_version = self.stats["version"]
+            self.sync_from_web()
+        self.show_serial()
         if g:
             ok = g.connected and g.last_frame_time and time.time() - g.last_frame_time < 5
             self.lbl_state.config(text="  LIVE  " if ok else "  NO SIGNAL  ",
