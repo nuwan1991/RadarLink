@@ -1,23 +1,47 @@
 #!/usr/bin/env python3
+# RadarLink - Radar Capture & Remote Monitoring
+# (c) 2026 LCDR (L) WKMND Bandara. All rights reserved.
 """
-RadarLink - Radar Picture Capture & IP Transmit Server
-For Furuno FAR-2157 (or any radar) video via USB capture card (UVC "camera").
+RadarLink - radar picture capture & IP streaming server.
 
-Captures frames with OpenCV and serves them over HTTP:
-  /           live web viewer
-  /stream     MJPEG live stream (works in browser, VLC, OpenCV)
-  /snapshot   single JPEG of latest frame
-  /status     JSON status
-  /settings   web settings page (capture, stream, serial)
-  /api/targets, /api/nmea, /nmea/raw   radar serial data (see radarlink_serial.py)
-Optional: saves periodic snapshots to disk (log/archive).
+Captures the radar video (USB capture card, appears as a camera) with OpenCV and serves:
+  /                  live web viewer (overlay, data boxes, outside colour)
+  /stream            MJPEG live stream (browser, VLC, OpenCV); ?clean=1 = no timestamp/overlay burn-in
+                     every part carries X-Timestamp (unix) and X-Capture-UTC headers
+  /snapshot          latest JPEG (?raw=1 = full capture picture, for the area editor)
+  /status            JSON status
+  /settings          web settings page          /api/settings (GET / POST JSON)
+  /about             about & help page          /about/photo.png
+  /control           remote control page        /api/control (GET / POST JSON)
+  /api/site          site + picture geometry for OceanEye (JSON)
+  /api/overlay       targets projected onto the picture + geometry (JSON)
+  /api/boxes, /box/<id>.png   data boxes, re-sent only when they change
+  /api/targets, /api/nmea, /nmea/raw   radar serial data (radarlink_serial.py)
 """
 import argparse, base64, datetime, json, os, socket, sys, threading, time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 
+import radarlink_about as about
+import radarlink_control as rctl
+import radarlink_overlay as ov
 import radarlink_serial as rser
+import radarlink_vcam as vcam
+import radarlink_web as web
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def utc_iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def local_time(t, a):
+    """Time in the configured zone (default Sri Lanka, UTC+05:30), e.g. '2026-12-10 11:34:05 SLST'."""
+    tz = datetime.timezone(datetime.timedelta(minutes=round(a.tz_offset_h * 60)))
+    return datetime.datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d %H:%M:%S ") + (a.tz_label or "")
 
 
 class Grabber(threading.Thread):
@@ -29,12 +53,19 @@ class Grabber(threading.Thread):
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.jpeg = None
+        self.clean_jpeg = None     # without timestamp/overlay burn-in (only differs when one is on)
         self.frame_id = 0
         self.connected = False
         self.last_frame_time = 0.0
         self.fps = 0.0
         self.frame = None          # latest processed frame (for local preview)
+        self.clean_frame = None    # latest sent picture without burn-in (virtual camera "sent")
+        self.raw = None            # latest full capture frame (area editor, virtual camera)
+        self.raw_time = 0.0
+        self.out_size = (0, 0)
         self.resolution = (0, 0)
+        self.boxes = ov.BoxWatcher()
+        self.hub = None            # SerialHub, for overlay burn-in and RSD
         self.stop_event = threading.Event()
         self.reopen_event = threading.Event()   # set to re-open the device with new settings
 
@@ -60,6 +91,34 @@ class Grabber(threading.Thread):
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         return cap
+
+    def geometry(self):
+        return effective_geometry(self.a, self.hub, *self.out_size)
+
+    def process(self, frame):
+        """Full capture frame -> (picture to send, burned picture or None)."""
+        a = self.a
+        self.boxes.update(frame, a.boxes, a.box_threshold)
+        out = ov.apply_area(frame, a)
+        if a.scale != 1.0:
+            out = cv2.resize(out, None, fx=a.scale, fy=a.scale, interpolation=cv2.INTER_AREA)
+        elif out is frame:
+            out = frame.copy()
+        self.out_size = (out.shape[1], out.shape[0])
+        burned = None
+        if a.timestamp or a.burn_overlay or a.burn_boxes:
+            burned = out.copy()
+            if a.timestamp:
+                ts = local_time(time.time(), a)
+                fs = max(0.4, out.shape[1] / 1100)
+                for col, th in (((0, 0, 0), 3), ((255, 255, 255), 1)):
+                    cv2.putText(burned, ts, (8, out.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, fs, col, th, cv2.LINE_AA)
+            if a.burn_boxes:
+                ov.burn_boxes(burned, self.boxes.images())
+            if a.burn_overlay and self.hub:
+                targets, own = self.hub.state.snapshot_targets()
+                ov.draw_overlay(burned, targets, own, self.geometry(), a)
+        return out, burned
 
     def run(self):
         interval = 1.0 / self.a.fps
@@ -91,31 +150,29 @@ class Grabber(threading.Thread):
                     continue
                 fails = 0
                 now = time.time()
+                self.raw, self.raw_time = frame, now      # every frame (virtual camera)
                 if now - last_sent < interval:
                     continue  # keep draining the buffer, but throttle output
                 last_sent = now
                 interval = 1.0 / max(self.a.fps, 0.1)   # settings may change live
-                if self.a.crop:
-                    x, y, cw, ch = self.a.crop
-                    cropped = frame[max(y, 0):y + ch, max(x, 0):x + cw]
-                    if cropped.size:                     # ignore a crop outside the picture
-                        frame = cropped
-                if self.a.scale != 1.0:
-                    frame = cv2.resize(frame, None, fx=self.a.scale, fy=self.a.scale,
-                                       interpolation=cv2.INTER_AREA)
-                if self.a.timestamp:
-                    ts = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
-                    cv2.putText(frame, ts, (10, frame.shape[0] - 10),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
-                    cv2.putText(frame, ts, (10, frame.shape[0] - 10),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
-                ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.a.quality])
+                try:
+                    out, burned = self.process(frame)
+                except cv2.error as e:
+                    print(f"[!] Processing error: {e}")
+                    continue
+                q = [cv2.IMWRITE_JPEG_QUALITY, self.a.quality]
+                ok, buf = cv2.imencode(".jpg", burned if burned is not None else out, q)
                 if not ok:
                     continue
                 data = buf.tobytes()
+                clean = data
+                if burned is not None:
+                    ok2, buf2 = cv2.imencode(".jpg", out, q)
+                    clean = buf2.tobytes() if ok2 else data
                 with self.cond:
-                    self.jpeg = data
-                    self.frame = frame
+                    self.jpeg, self.clean_jpeg = data, clean
+                    self.frame = burned if burned is not None else out
+                    self.clean_frame = out
                     self.frame_id += 1
                     dt = now - t_prev
                     self.fps = 0.9 * self.fps + 0.1 * (1.0 / dt if dt > 0 else 0)
@@ -131,53 +188,108 @@ class Grabber(threading.Thread):
                 self.stop_event.wait(1)
 
     def save(self, data):
-        d = datetime.datetime.utcnow()
+        d = datetime.datetime.now(datetime.timezone.utc)
         folder = os.path.join(self.a.save_dir, d.strftime("%Y-%m-%d"))
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, d.strftime("radar_%H%M%S.jpg")), "wb") as f:
             f.write(data)
 
-    def wait_frame(self, last_id, timeout=5.0):
+    def wait_frame(self, last_id, timeout=5.0, clean=False):
         with self.cond:
             self.cond.wait_for(lambda: self.frame_id != last_id, timeout=timeout)
-            return self.frame_id, self.jpeg
+            return self.frame_id, (self.clean_jpeg if clean else self.jpeg), self.last_frame_time
+
+
+def effective_geometry(a, hub, out_w, out_h):
+    """Picture geometry; range/orientation follow the radar's RSD when enabled and available."""
+    g = ov.output_geometry(a, out_w, out_h)
+    info = hub.state.radar_info() if (hub and a.rsd_auto) else {}
+    if info:
+        if info.get("range_nm"):
+            g["range_nm"] = round(info["range_nm"], 4)
+        if info.get("rotation"):
+            g["orientation"] = info["rotation"]
+        g["range_source"] = "RSD"
+    return g
 
 
 # ---------------------------------------------------------------- settings
-# key: (type, min, max, effect)  effect: live = applies at once,
-# reopen = capture device re-opened, serial = serial port re-opened
+# key: (type, min or choices or validator, max, effect)
+# effect: live = applies at once, reopen = capture device re-opened, serial = serial port re-opened
 SPEC = {
     "device": (int, 0, 20, "reopen"), "width": (int, 160, 4096, "reopen"),
     "height": (int, 120, 4096, "reopen"), "mjpg": (bool, None, None, "reopen"),
     "fps": (float, 0.1, 30, "live"), "quality": (int, 10, 100, "live"),
     "scale": (float, 0.1, 1.0, "live"), "timestamp": (bool, None, None, "live"),
-    "crop_on": (bool, None, None, "live"), "crop_x": (int, 0, 8192, "live"),
-    "crop_y": (int, 0, 8192, "live"), "crop_w": (int, 16, 8192, "live"),
-    "crop_h": (int, 16, 8192, "live"),
+    "tz_offset_h": (float, -12, 14, "live"), "tz_label": (str, None, None, "live"),
+    "area_mode": (str, ov.AREA_MODES, None, "live"),
+    "crop_x": (int, 0, 8192, "live"), "crop_y": (int, 0, 8192, "live"),
+    "crop_w": (int, 16, 8192, "live"), "crop_h": (int, 16, 8192, "live"),
+    "circle_cx": (int, -8192, 8192, "live"), "circle_cy": (int, -8192, 8192, "live"),
+    "circle_r": (int, 8, 8192, "live"),
+    "boxes": (list, ov.validate_boxes, None, "live"), "box_threshold": (float, 0.5, 50, "live"),
+    "range_nm": (float, 0.05, 120, "live"), "orientation": (str, ov.ORIENTATIONS, None, "live"),
+    "north_corr": (float, -180, 180, "live"), "rsd_auto": (bool, None, None, "live"),
+    "vector_min": (float, 0, 60, "live"), "cpa_nm": (float, 0, 20, "live"),
+    "tcpa_min": (float, 0, 120, "live"), "labels": (bool, None, None, "live"),
+    "burn_overlay": (bool, None, None, "live"), "burn_boxes": (bool, None, None, "live"),
+    "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
+    "site_lon": (float, -180, 180, "live"),
     "serial_on": (bool, None, None, "serial"), "serial_port": (str, None, None, "serial"),
     "serial_baud": (int, 300, 921600, "serial"),
 }
 
+DEFAULTS = {
+    "area_mode": None, "circle": None, "boxes": [], "box_threshold": 3.0,
+    "range_nm": 6.0, "orientation": "N", "north_corr": 0.0, "rsd_auto": True,
+    "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
+    "burn_overlay": False, "burn_boxes": False,
+    "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
+    "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
+    "tz_offset_h": 5.5, "tz_label": "SLST",
+    # virtual camera (window only)
+    "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
+    # remote control (window only, never changed from the web)
+    "control_on": False, "control_port": "", "control_baud": 9600, "control_bytesize": 8,
+    "control_parity": "none", "control_stopbits": 1, "control_flow": "none",
+    "control_line_ending": "CRLF", "control_commands": [], "control_password": "",
+    "control_idle_min": 30.0,
+}
+CONTROL_KEYS = [k for k in DEFAULTS if k.startswith("control_") and k != "control_on"]
+
 
 def init_args(a):
     """Fill in attributes the settings API relies on (CLI and GUI both call this)."""
-    if not hasattr(a, "crop_box"):
-        a.crop_box = list(a.crop) if a.crop else [0, 0, 1024, 1024]
-    a.crop_on = bool(a.crop)
-    for k, v in (("serial_port", ""), ("serial_baud", 38400), ("nmea_port", 10110),
-                 ("config_path", None)):
+    for k, v in DEFAULTS.items():
         if getattr(a, k, None) is None:
-            setattr(a, k, v)
+            setattr(a, k, json.loads(json.dumps(v)) if isinstance(v, (list, dict)) else v)
+    if not getattr(a, "crop_box", None):
+        a.crop_box = list(a.crop) if getattr(a, "crop", None) else [0, 0, 1024, 1024]
+    if not a.area_mode:
+        a.area_mode = "box" if getattr(a, "crop", None) else "full"
+    if not a.circle:
+        w, h = a.width or 1280, a.height or 1024
+        a.circle = [w // 2, h // 2, max(16, min(w, h) // 2 - 4)]
     if not hasattr(a, "serial_on"):
         a.serial_on = bool(a.serial_port)
+    a.boxes = ov.validate_boxes(a.boxes or [])
     return a
 
 
 def current_settings(a):
     x, y, w, h = a.crop_box
+    cx, cy, r = a.circle
     return {"device": a.device, "width": a.width, "height": a.height, "mjpg": bool(a.mjpg),
             "fps": a.fps, "quality": a.quality, "scale": a.scale, "timestamp": bool(a.timestamp),
-            "crop_on": bool(a.crop_on), "crop_x": x, "crop_y": y, "crop_w": w, "crop_h": h,
+            "tz_offset_h": a.tz_offset_h, "tz_label": a.tz_label,
+            "area_mode": a.area_mode, "crop_x": x, "crop_y": y, "crop_w": w, "crop_h": h,
+            "circle_cx": cx, "circle_cy": cy, "circle_r": r,
+            "boxes": a.boxes, "box_threshold": a.box_threshold,
+            "range_nm": a.range_nm, "orientation": a.orientation, "north_corr": a.north_corr,
+            "rsd_auto": bool(a.rsd_auto), "vector_min": a.vector_min, "cpa_nm": a.cpa_nm,
+            "tcpa_min": a.tcpa_min, "labels": bool(a.labels),
+            "burn_overlay": bool(a.burn_overlay), "burn_boxes": bool(a.burn_boxes),
+            "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
             "serial_baud": a.serial_baud}
 
@@ -192,6 +304,7 @@ def save_config(a):
     except (OSError, ValueError):
         cfg = {}
     cfg.update(current_settings(a))
+    cfg["crop_on"] = a.area_mode == "box"          # older versions read this
     tmp = a.config_path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(cfg, f, indent=2)
@@ -208,23 +321,29 @@ def apply_settings(a, grabber, hub, stats, updates):
         try:
             if typ is bool:
                 v = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "on", "yes")
+            elif typ is list:
+                v = lo(v)
             elif typ is str:
                 v = str(v).strip()[:200]
             else:
                 v = typ(float(v)) if typ is int else typ(v)
-        except (TypeError, ValueError):
-            raise ValueError(f"Invalid value for '{k}': {v!r}")
-        if lo is not None and not lo <= v <= hi:
+        except (TypeError, ValueError, AttributeError) as e:
+            raise ValueError(str(e) if typ is list else f"Invalid value for '{k}': {v!r}")
+        if typ is str and isinstance(lo, tuple):
+            if v not in lo:
+                raise ValueError(f"'{k}' must be one of {', '.join(lo)}")
+        elif typ in (int, float) and not lo <= v <= hi:
             raise ValueError(f"'{k}' must be between {lo} and {hi}")
         clean[k] = v
     effects = set()
     for k, v in clean.items():
-        if k.startswith("crop_") and k != "crop_on":
+        if k in ("crop_x", "crop_y", "crop_w", "crop_h"):
             a.crop_box["xywh".index(k[-1])] = v
+        elif k in ("circle_cx", "circle_cy", "circle_r"):
+            a.circle[("cx", "cy", "r").index(k[7:])] = v
         else:
             setattr(a, k, v)
         effects.add(SPEC[k][3])
-    a.crop = list(a.crop_box) if a.crop_on else None
     if "reopen" in effects:
         grabber.reopen()
     if "serial" in effects and hub:
@@ -234,131 +353,18 @@ def apply_settings(a, grabber, hub, stats, updates):
     return sorted(effects)
 
 
-# ---------------------------------------------------------------- web pages
-VIEWER = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RadarLink</title><style>
-body{margin:0;background:#000;color:#9f9;font-family:sans-serif;text-align:center}
-img{max-width:100vw;max-height:88vh;object-fit:contain}
-body.tg img{max-height:62vh}
-#s{padding:6px;font-size:14px}a{color:#9cf}
-#tp{display:none;max-width:1000px;margin:4px auto;text-align:left;font-size:13px;padding:0 6px}
-body.tg #tp{display:block}
-table{border-collapse:collapse;width:100%}th,td{padding:2px 6px;border-bottom:1px solid #133;text-align:right}
-th{color:#7c7;font-weight:normal}td:nth-child(2),th:nth-child(2){text-align:left}
-#own{color:#cfc;margin:4px 0}.dim{color:#585}</style></head><body>
-<div id="s"><b>RadarLink</b> live view &middot; <a href="/snapshot" target="_blank">snapshot</a>
-&middot; <a href="/settings">settings</a> &middot; <span id="st"></span></div>
-<img id="v" src="/stream">
-<div id="tp"><div id="own"></div><table><thead><tr><th>#</th><th>Name</th><th>Brg</th><th>Dist</th>
-<th>Spd</th><th>Crs</th><th>CPA</th><th>TCPA</th><th>Status</th><th>Age</th></tr></thead>
-<tbody id="tb"></tbody></table><div id="ns" class="dim"></div></div>
-<script>
-const $=id=>document.getElementById(id);
-const n=(v,d=1)=>v==null?'-':v.toFixed(d);
-setInterval(async()=>{try{const r=await fetch('/status');const j=await r.json();
-$('st').textContent=(j.connected?'SIGNAL OK':'NO SIGNAL')+' | '+j.fps.toFixed(1)+' fps | age '+j.age_s.toFixed(1)+'s | viewers '+j.clients;}
-catch(e){$('st').textContent='connection lost';}},2000);
-async function targets(){try{const r=await fetch('/api/targets');const j=await r.json();
- document.body.classList.toggle('tg',j.serial.enabled);
- if(!j.serial.enabled)return;
- const o=j.own||{};
- $('own').textContent='Own ship: HDG '+n(o.hdg)+' COG '+n(o.crs??o.cog)+' SOG '+n(o.spd??o.sog)+
-  (o.lat!=null?'  '+o.lat.toFixed(4)+', '+o.lon.toFixed(4):'')+'   | '+j.targets.length+' targets';
- const tb=$('tb');tb.replaceChildren();
- for(const t of j.targets){const tr=document.createElement('tr');
-  for(const c of [t.num,t.name||'',n(t.brg)+(t.brg_ref==='R'?'R':''),n(t.dist,2),n(t.spd),n(t.crs),
-   n(t.cpa,2),n(t.tcpa),t.status||'',t.age_s+'s']){const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}
-  tb.appendChild(tr);}
- const s=j.serial;$('ns').textContent='Serial '+s.port+' @ '+s.baud+': '+(s.connected?'connected':'not connected')+
-  ' | '+s.rate+' sentences/s | NMEA TCP port '+s.tcp_port+' ('+s.tcp_clients+' clients)'+(s.error?' | '+s.error:'');
-}catch(e){}}
-targets();setInterval(targets,2000);
-$('v').onerror=function(){setTimeout(()=>{this.src='/stream?'+Date.now()},2000)};
-</script></body></html>"""
-
-SETTINGS_PAGE = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RadarLink settings</title><style>
-body{margin:0;background:#0b0f0b;color:#cfe;font-family:sans-serif;font-size:15px}
-main{max-width:640px;margin:auto;padding:10px}a{color:#9cf}
-h1{font-size:18px;margin:6px 0}h2{font-size:15px;color:#8d8;margin:18px 0 6px;border-bottom:1px solid #244}
-.row{display:flex;align-items:center;gap:8px;margin:6px 0;flex-wrap:wrap}
-.row label{min-width:120px;color:#aca}input,select,button{font-size:15px;background:#122;color:#dfd;
-border:1px solid #355;border-radius:4px;padding:5px 7px}input[type=number]{width:90px}
-input[type=range]{flex:1;min-width:150px}button{cursor:pointer}button.p{background:#1a4d2a}
-.v{min-width:40px;text-align:right}.note{color:#8a8;font-size:13px}
-#warn{display:none;background:#6b1d1d;color:#fff;padding:8px;border-radius:4px;margin:8px 0}
-#msg{position:sticky;top:0;background:#123;padding:6px;display:none;border-radius:4px}
-#ss{font-size:13px;color:#aca;white-space:pre-wrap}</style></head><body><main>
-<h1>RadarLink settings &middot; <a href="/">back to live view</a></h1>
-<div id="warn">&#9888; Login is <b>OFF</b> &mdash; anyone who can open this page can change the settings.
-Turn on <i>Require login</i> in the RadarLink window (Network tab) when testing is complete.</div>
-<div id="msg"></div>
-
-<h2>Stream (applies immediately)</h2>
-<div class="row"><label>Frame rate (fps)</label><input type="range" id="fps" min="0.2" max="25" step="0.2"><span class="v" id="fps_v"></span></div>
-<div class="row"><label>JPEG quality</label><input type="range" id="quality" min="10" max="100" step="1"><span class="v" id="quality_v"></span></div>
-<div class="row"><label>Scale</label><input type="range" id="scale" min="0.2" max="1" step="0.05"><span class="v" id="scale_v"></span></div>
-<div class="row"><label>Timestamp</label><input type="checkbox" id="timestamp"></div>
-<div class="row"><label>Presets</label><button data-p="10,80,1">LAN / fast</button>
-<button data-p="5,75,1">Normal</button><button data-p="1,50,0.6">VSAT / slow</button></div>
-<div class="row"><label>Crop</label><input type="checkbox" id="crop_on">
-X<input type="number" id="crop_x"> Y<input type="number" id="crop_y"></div>
-<div class="row"><label></label>W<input type="number" id="crop_w"> H<input type="number" id="crop_h"></div>
-
-<h2>Capture (re-opens the device)</h2>
-<div class="row"><label>Capture device</label><input type="number" id="device" min="0" max="20"></div>
-<div class="row"><label>Resolution</label><select id="res"><option value="">custom</option>
-<option>640x480</option><option>800x600</option><option>1024x768</option><option>1280x720</option>
-<option>1280x1024</option><option>1366x768</option><option>1600x1200</option><option>1920x1080</option></select>
-<input type="number" id="width"> x <input type="number" id="height"></div>
-<div class="row"><label>MJPG mode</label><input type="checkbox" id="mjpg"><span class="note">USB 2.0 cards at high resolution</span></div>
-<div class="row"><label></label><button class="p" id="apply_cap">Apply capture settings</button></div>
-
-<h2>Radar serial data (NMEA)</h2>
-<div class="row"><label>Enabled</label><input type="checkbox" id="serial_on"></div>
-<div class="row"><label>Serial port</label><input id="serial_port" list="ports" placeholder="COM3">
-<datalist id="ports"></datalist><button id="refresh">Find ports</button></div>
-<div class="row"><label>Baud rate</label><select id="serial_baud"><option>4800</option><option>9600</option>
-<option>19200</option><option>38400</option><option>57600</option><option>115200</option></select></div>
-<div class="row"><label></label><button class="p" id="apply_ser">Apply serial settings</button></div>
-<div id="ss"></div>
-<p class="note">Network address, port and login can only be changed in the RadarLink window on the radar PC.</p>
-</main><script>
-const $=id=>document.getElementById(id);
-const LIVE=['fps','quality','scale','timestamp','crop_on','crop_x','crop_y','crop_w','crop_h'];
-const CAP=['device','width','height','mjpg'], SER=['serial_on','serial_port','serial_baud'];
-function msg(t,bad){const m=$('msg');m.textContent=t;m.style.display='block';m.style.background=bad?'#612':'#123';
- clearTimeout(msg.t);msg.t=setTimeout(()=>m.style.display='none',4000);}
-function val(k){const e=$(k);if(e.type==='checkbox')return e.checked;
- if(e.type==='range'||e.type==='number'||k==='serial_baud')return Number(e.value);return e.value;}
-function show(s){for(const k in s){const e=$(k);if(!e||e===document.activeElement)continue;
- if(e.type==='checkbox')e.checked=s[k];else e.value=s[k];}
- for(const k of ['fps','quality','scale'])$(k+'_v').textContent=$(k).value;
- $('res').value=[...$('res').options].some(o=>o.value===s.width+'x'+s.height)?s.width+'x'+s.height:'';}
-async function send(keys){const body={};for(const k of keys)body[k]=val(k);
- try{const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const j=await r.json();if(!r.ok)throw new Error(j.error);show(j.settings);
-  msg(j.effects.includes('reopen')?'Saved - capture device re-opening...':j.effects.includes('serial')?'Saved - serial port re-opened':'Saved');}
- catch(e){msg('Error: '+e.message,true);}}
-let tmr;for(const k of LIVE){const e=$(k);e.addEventListener(e.type==='range'?'input':'change',()=>{
- if(e.type==='range')$(k+'_v').textContent=e.value;clearTimeout(tmr);tmr=setTimeout(()=>send([k]),300);});}
-for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{const[f,q,s]=b.dataset.p.split(',');
- $('fps').value=f;$('quality').value=q;$('scale').value=s;show({});send(['fps','quality','scale']);};
-$('res').onchange=()=>{if($('res').value){const[w,h]=$('res').value.split('x');$('width').value=w;$('height').value=h;}};
-$('apply_cap').onclick=()=>send(CAP);$('apply_ser').onclick=()=>send(SER);
-$('refresh').onclick=async()=>{const r=await fetch('/api/serial/ports');const j=await r.json();
- const d=$('ports');d.replaceChildren();for(const[p,desc]of j.ports){const o=document.createElement('option');o.value=p;o.label=desc;d.appendChild(o);}
- msg(j.ports.length?'Found: '+j.ports.map(p=>p[0]+' ('+p[1]+')').join(', '):'No serial ports found');};
-async function load(){try{const r=await fetch('/api/settings');const j=await r.json();
- $('warn').style.display=j.auth?'none':'block';show(j.settings);const s=j.serial;
- $('ss').textContent=!s.available?'pyserial is not installed on the radar PC.':
-  'Status: '+(s.enabled?(s.connected?'connected':'NOT connected'):'disabled')+' | '+s.sentences+' sentences ('+s.bad_checksum+
-  ' bad checksum) | '+s.rate+'/s | last '+(s.age_s<0?'-':s.age_s+'s ago')+'\\nTypes: '+(s.types.join(' ')||'-')+
-  '\\nNMEA TCP share: port '+s.tcp_port+', '+s.tcp_clients+' clients'+(s.error?'\\n'+s.error:'');}catch(e){}}
-load();setInterval(load,3000);
-</script></body></html>"""
+def site_info(a, g, hub, stats):
+    w, h = g.out_size
+    return {"app": about.APP_NAME, "version": about.VERSION, "designer": about.DESIGNER,
+            "copyright": about.COPYRIGHT_ASCII,
+            "site": {"name": a.site_name, "lat": a.site_lat, "lon": a.site_lon},
+            "stream": {"mjpeg": "/stream", "clean": "/stream?clean=1", "snapshot": "/snapshot",
+                       "frame_time_header": "X-Timestamp"},
+            "frame": {"width": w, "height": h, "connected": g.connected, "fps": round(g.fps, 2),
+                      "utc": utc_iso(g.last_frame_time) if g.last_frame_time else None},
+            "area_mode": a.area_mode, "outside": "black = no data",
+            "geometry": g.geometry() if w else None,
+            "serial": hub.status() if hub else {"enabled": False}}
 
 
 def make_handler(grabber, args, stats):
@@ -367,6 +373,8 @@ def make_handler(grabber, args, stats):
         auth_token = "Basic " + base64.b64encode(f"{args.user}:{args.password}".encode()).decode()
 
     class H(BaseHTTPRequestHandler):
+        server_version = f"RadarLink/{about.VERSION}"
+
         def log_message(self, fmt, *a):
             if args.verbose:
                 super().log_message(fmt, *a)
@@ -379,51 +387,133 @@ def make_handler(grabber, args, stats):
                 return False
             return True
 
-        def send_body(self, body, ctype, code=200):
+        def send_body(self, body, ctype, code=200, cache="no-cache"):
             if isinstance(body, str):
                 body = body.encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", cache)
             self.end_headers(); self.wfile.write(body)
 
         def send_json(self, obj, code=200):
             self.send_body(json.dumps(obj), "application/json", code)
 
+        def read_json(self):
+            # JSON-only: browsers cannot send this cross-site without a CORS preflight,
+            # which this server never approves, so other web pages cannot post here.
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                raise TypeError("Content-Type must be application/json")
+            n = int(self.headers.get("Content-Length", 0))
+            if n > 65536:
+                raise ValueError("Request too large")
+            data = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+            return data
+
+        # ---- POST
         def do_POST(self):
             if not self.check_auth():
                 return
-            if self.path.split("?")[0] != "/api/settings":
+            path = urllib.parse.urlsplit(self.path).path
+            if path not in ("/api/settings", "/api/control"):
                 self.send_error(404); return
-            # JSON-only: browsers cannot send this cross-site without a CORS preflight,
-            # which this server never approves, so other web pages cannot change settings.
-            if not self.headers.get("Content-Type", "").startswith("application/json"):
-                self.send_json({"error": "Content-Type must be application/json"}, 415); return
             try:
-                n = int(self.headers.get("Content-Length", 0))
-                if n > 65536:
-                    raise ValueError("Request too large")
-                updates = json.loads(self.rfile.read(n) or b"{}")
-                if not isinstance(updates, dict):
-                    raise ValueError("Expected a JSON object")
-                effects = apply_settings(args, grabber, stats.get("hub"), stats, updates)
+                data = self.read_json()
+            except TypeError as e:
+                self.send_json({"error": str(e)}, 415); return
             except ValueError as e:
                 self.send_json({"error": str(e)}, 400); return
-            self.send_json({"ok": True, "effects": effects, "settings": current_settings(args)})
+            if path == "/api/settings":
+                try:
+                    effects = apply_settings(args, grabber, stats.get("hub"), stats, data)
+                except ValueError as e:
+                    self.send_json({"error": str(e)}, 400); return
+                self.send_json({"ok": True, "effects": effects, "settings": current_settings(args)})
+            else:
+                self.post_control(data)
 
+        def post_control(self, data):
+            ctl = stats.get("control")
+            if not auth_token:
+                self.send_json({"error": "Remote control needs the login to be turned on at the radar PC"}, 403); return
+            if not ctl or not ctl.is_open:
+                self.send_json({"error": "Control port is not open on the radar PC"}, 409); return
+            if not args.control_password:
+                self.send_json({"error": "No control password is set on the radar PC"}, 403); return
+            client = self.client_address[0]
+            if not rctl.check_password(data.get("password", ""), args.control_password):
+                ctl.refused(client, args.user, data.get("command", ""), "wrong control password")
+                time.sleep(1)                                   # slow down guessing
+                self.send_json({"error": "Wrong control password"}, 403); return
+            try:
+                payload = ctl.send_remote(str(data.get("command", "")), args.control_commands,
+                                          client, args.user, args.control_idle_min)
+            except PermissionError as e:
+                ctl.refused(client, args.user, data.get("command", ""), str(e))
+                self.send_json({"error": str(e)}, 403); return
+            except ValueError as e:
+                ctl.refused(client, args.user, data.get("command", ""), str(e))
+                self.send_json({"error": str(e)}, 400); return
+            except RuntimeError as e:
+                self.send_json({"error": str(e)}, 502); return
+            self.send_json({"ok": True, "bytes": payload.hex(" ").upper()})
+
+        # ---- GET
         def do_GET(self):
             if not self.check_auth():
                 return
-            path = self.path.split("?")[0]
+            u = urllib.parse.urlsplit(self.path)
+            path, q = u.path, urllib.parse.parse_qs(u.query)
             hub = stats.get("hub")
             if path == "/":
-                self.send_body(VIEWER, "text/html; charset=utf-8")
+                self.send_body(web.viewer(), "text/html; charset=utf-8")
             elif path == "/settings":
-                self.send_body(SETTINGS_PAGE, "text/html; charset=utf-8")
+                self.send_body(web.settings(), "text/html; charset=utf-8")
+            elif path == "/about":
+                self.send_body(web.about_page(), "text/html; charset=utf-8")
+            elif path == "/about/photo.png":
+                self.send_body(about.photo_png(), "image/png", cache="max-age=3600")
+            elif path == "/control":
+                self.send_body(web.control(), "text/html; charset=utf-8")
+            elif path == "/api/control":
+                ctl = stats.get("control")
+                if not auth_token:
+                    self.send_json({"error": "Remote control needs the login to be turned on at the radar PC"}, 403); return
+                st = ctl.status(args.control_idle_min) if ctl else {"open": False, "remote_enabled": False,
+                                                                     "rx": [], "log": [], "error": ""}
+                st["commands"] = [c["name"] for c in args.control_commands]
+                self.send_json(st)
             elif path == "/api/settings":
+                raw = grabber.raw
                 self.send_json({"settings": current_settings(args), "auth": bool(auth_token),
+                                "raw_size": [raw.shape[1], raw.shape[0]] if raw is not None else None,
                                 "serial": hub.status() if hub else {"available": False}})
+            elif path == "/api/site":
+                self.send_json(site_info(args, grabber, hub, stats))
+            elif path == "/api/overlay":
+                targets, own = hub.state.snapshot_targets() if hub else ([], {})
+                w, h = grabber.out_size
+                geom = grabber.geometry() if w else {"width": 1, "height": 1, "cx": 0, "cy": 0, "r": 0,
+                                                     "range_nm": args.range_nm, "orientation": args.orientation,
+                                                     "north_corr": args.north_corr, "range_source": "manual"}
+                self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
+                                "points": ov.project(targets, own, geom, args) if w else [],
+                                "targets": targets, "own": own,
+                                "serial": hub.status() if hub else {"enabled": False}})
+            elif path == "/api/boxes":
+                try:
+                    since = int(q.get("since", ["0"])[0]); wait = min(float(q.get("wait", ["0"])[0]), 25)
+                except ValueError:
+                    since, wait = 0, 0
+                ver, items, ids = grabber.boxes.changes(since, wait)
+                self.send_json({"version": ver, "boxes": items, "ids": ids})
+            elif path.startswith("/box/") and path.endswith(".png"):
+                png = grabber.boxes.png(path[5:-4])
+                if png is None:
+                    self.send_error(404); return
+                self.send_body(png, "image/png", cache="max-age=86400")
             elif path == "/api/serial/ports":
                 self.send_json({"ports": rser.list_ports()})
             elif path == "/api/targets":
@@ -434,57 +524,77 @@ def make_handler(grabber, args, stats):
                 lines = hub.state.lines_since(0)[-100:] if hub else []
                 self.send_json({"lines": [l for _, l in lines]})
             elif path == "/nmea/raw":
-                if not hub:
-                    self.send_error(404); return
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=ascii")
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                seq = hub.state.seq
-                try:
-                    while not grabber.stop_event.is_set():
-                        new = hub.state.wait(seq, timeout=5)
-                        if new == seq:
-                            continue
-                        lines = hub.state.lines_since(seq); seq = new
-                        self.wfile.write("".join(l + "\r\n" for _, l in lines).encode("ascii", "replace"))
-                        self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
+                self.nmea_raw(hub)
             elif path == "/snapshot":
-                _, jpg = grabber.wait_frame(-1, 0)
+                if q.get("raw") == ["1"]:
+                    raw = grabber.raw
+                    if raw is None:
+                        self.send_error(503, "No frame yet"); return
+                    ok, buf = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    self.send_body(buf.tobytes(), "image/jpeg"); return
+                _, jpg, t = grabber.wait_frame(-1, 0, clean=q.get("clean") == ["1"])
                 if not jpg:
                     self.send_error(503, "No frame yet"); return
-                self.send_body(jpg, "image/jpeg")
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Timestamp", f"{t:.3f}")
+                self.end_headers(); self.wfile.write(jpg)
             elif path == "/status":
+                t = grabber.last_frame_time
                 self.send_json({
-                    "connected": grabber.connected,
-                    "fps": grabber.fps,
-                    "age_s": time.time() - grabber.last_frame_time if grabber.last_frame_time else -1,
-                    "clients": stats["clients"],
+                    "connected": grabber.connected, "fps": grabber.fps,
+                    "age_s": time.time() - t if t else -1, "clients": stats["clients"],
+                    "utc": utc_iso(t)[11:19] + " UTC" if t else "", "frame_time": t,
+                    "local": local_time(t, args) if t else "",
+                    "width": grabber.out_size[0], "height": grabber.out_size[1],
                 })
             elif path == "/stream":
-                self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                stats["clients"] += 1
-                last = -1
-                try:
-                    while not grabber.stop_event.is_set():
-                        fid, jpg = grabber.wait_frame(last)
-                        if jpg is None or fid == last:
-                            continue
-                        last = fid
-                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
-                        self.wfile.write(f"Content-Length: {len(jpg)}\r\n\r\n".encode())
-                        self.wfile.write(jpg); self.wfile.write(b"\r\n")
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                finally:
-                    stats["clients"] -= 1
+                self.stream(clean=q.get("clean") == ["1"])
             else:
                 self.send_error(404)
+
+        def stream(self, clean):
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            stats["clients"] += 1
+            last = -1
+            try:
+                while not grabber.stop_event.is_set():
+                    fid, jpg, t = grabber.wait_frame(last, clean=clean)
+                    if jpg is None or fid == last:
+                        continue
+                    last = fid
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
+                    self.wfile.write(f"Content-Length: {len(jpg)}\r\nX-Timestamp: {t:.3f}\r\n"
+                                     f"X-Capture-UTC: {utc_iso(t)}\r\n\r\n".encode())
+                    self.wfile.write(jpg); self.wfile.write(b"\r\n")
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                stats["clients"] -= 1
+
+        def nmea_raw(self, hub):
+            if not hub:
+                self.send_error(404); return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=ascii")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            seq = hub.state.seq
+            try:
+                while not grabber.stop_event.is_set():
+                    new = hub.state.wait(seq, timeout=5)
+                    if new == seq:
+                        continue
+                    lines = hub.state.lines_since(seq); seq = new
+                    self.wfile.write("".join(l + "\r\n" for _, l in lines).encode("ascii", "replace"))
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
     return H
 
 
@@ -529,21 +639,33 @@ def make_server(host, port, handler):
     return ThreadingHTTPServer((host, port), handler)
 
 
+def control_cfg(a):
+    return {k: getattr(a, k) for k in CONTROL_KEYS}
+
+
 def _setup(a):
     init_args(a)
-    a.crop = list(a.crop_box) if a.crop_on else None
-    g = Grabber(a); g.start()
+    g = Grabber(a)
     hub = rser.SerialHub(a.serial_port, a.serial_baud, a.nmea_port, enabled=a.serial_on).start()
-    stats = {"clients": 0, "version": 0, "hub": hub}
-    srv = make_server(a.host, a.port, make_handler(g, a, stats))
+    g.hub = hub
+    ctl = rctl.ControlPort(os.path.join(HERE, "control_log.csv"))
+    if a.control_on:
+        ctl.open(control_cfg(a))
+    cam = vcam.VirtualCam(g)
+    stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam}
+    srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
     srv.daemon_threads = True
-    srv.radar_hub = hub
+    srv.radar_hub, srv.radar_control, srv.radar_vcam = hub, ctl, cam
+    g.start()
+    if a.vcam_on:
+        cam.start_cam()
     return g, srv, stats
 
 
 def start_server(a):
     """Start capture, serial and HTTP server in background threads. Returns (grabber, httpd, stats);
-    stats["hub"] is the SerialHub and stats["version"] increases when the web page changes settings."""
+    stats["hub"] is the SerialHub, stats["control"] the ControlPort, and stats["version"]
+    increases when the web page changes settings."""
     g, srv, stats = _setup(a)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return g, srv, stats
@@ -551,15 +673,16 @@ def start_server(a):
 
 def stop_server(g, srv):
     g.stop()
-    hub = getattr(srv, "radar_hub", None)
-    if hub:
-        hub.stop()
+    for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
+                 getattr(srv, "radar_vcam", None)):
+        if part:
+            part.stop() if hasattr(part, "stop") else part.close()
     srv.shutdown()
     srv.server_close()
 
 
 def main():
-    p = argparse.ArgumentParser(description="RadarLink: radar capture -> IP stream server")
+    p = argparse.ArgumentParser(description=f"{about.CREDIT} - radar capture -> IP stream server")
     p.add_argument("--device", type=int, default=0, help="capture card index (see --list)")
     p.add_argument("--list", action="store_true", help="list capture devices and exit")
     p.add_argument("--width", type=int, default=1280); p.add_argument("--height", type=int, default=1024)
@@ -567,8 +690,17 @@ def main():
     p.add_argument("--fps", type=float, default=5, help="output frame rate (radar ~ 1-10 is plenty)")
     p.add_argument("--quality", type=int, default=75, help="JPEG quality 1-100")
     p.add_argument("--scale", type=float, default=1.0, help="resize factor to save bandwidth, e.g. 0.75")
-    p.add_argument("--crop", type=int, nargs=4, metavar=("X", "Y", "W", "H"), help="crop region")
-    p.add_argument("--timestamp", action="store_true", help="overlay UTC timestamp")
+    p.add_argument("--crop", type=int, nargs=4, metavar=("X", "Y", "W", "H"), help="box capture area")
+    p.add_argument("--circle", type=int, nargs=3, metavar=("CX", "CY", "R"),
+                   help="radar circle; with --area circle only the circle is sent")
+    p.add_argument("--area", dest="area_mode", choices=ov.AREA_MODES, help="capture area to send")
+    p.add_argument("--range", dest="range_nm", type=float, help="radar range in NM (overlay)")
+    p.add_argument("--orientation", choices=ov.ORIENTATIONS, help="N, H or C -up (overlay)")
+    p.add_argument("--site-name", help="site name (OceanEye)")
+    p.add_argument("--timestamp", action="store_true", help="burn the time into the video")
+    p.add_argument("--tz", dest="tz_offset_h", type=float, help="time zone, hours from UTC (default 5.5 = Sri Lanka)")
+    p.add_argument("--vcam", dest="vcam_on", action="store_true",
+                   help="also output the picture as a virtual camera (needs OBS Studio + pyvirtualcam)")
     p.add_argument("--host", default="0.0.0.0", help="0.0.0.0 = all IPv4 + IPv6 addresses"); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--user"); p.add_argument("--password", default="")
     p.add_argument("--save-dir", help="folder for periodic snapshots")
@@ -581,13 +713,16 @@ def main():
     p.add_argument("--config", dest="config_path", help="JSON file to save web settings changes into")
     p.add_argument("--verbose", action="store_true")
     a = p.parse_args()
+    print(f"{about.CREDIT}  v{about.VERSION}\n{about.COPYRIGHT_ASCII}")
     if a.list:
         list_devices(); return
+    a.crop_box = list(a.crop) if a.crop else None
+    if a.circle:
+        a.circle = list(a.circle)
 
     g, srv, stats = _setup(a)
     where = "all IPv4 + IPv6 addresses" if srv.address_family == socket.AF_INET6 and a.host in ("", "0.0.0.0", "::") else a.host
-    print(f"[+] RadarLink serving on port {a.port} ({where})  (stream: /stream, snapshot: /snapshot,"
-          f" settings: /settings)")
+    print(f"[+] Serving on port {a.port} ({where})  (viewer: /, settings: /settings, about: /about)")
     if not a.user:
         print("[!] Login is OFF - anyone who can reach this port can view and change settings")
     try:
