@@ -6,7 +6,7 @@ RadarLink - radar picture capture & IP streaming server.
 
 Captures the radar video (USB capture card, appears as a camera) with OpenCV and serves:
   /                  live web viewer (overlay, data boxes, outside colour)
-  /stream            MJPEG live stream (browser, VLC, OpenCV); ?clean=1 without burn-in
+  /stream            MJPEG live stream (browser, VLC, OpenCV); ?clean=1 = no timestamp/overlay burn-in
                      every part carries X-Timestamp (unix) and X-Capture-UTC headers
   /snapshot          latest JPEG (?raw=1 = full capture picture, for the area editor)
   /status            JSON status
@@ -28,6 +28,7 @@ import radarlink_about as about
 import radarlink_control as rctl
 import radarlink_overlay as ov
 import radarlink_serial as rser
+import radarlink_vcam as vcam
 import radarlink_web as web
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def utc_iso(t):
     return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def local_time(t, a):
+    """Time in the configured zone (default Sri Lanka, UTC+05:30), e.g. '2026-12-10 11:34:05 SLST'."""
+    tz = datetime.timezone(datetime.timedelta(minutes=round(a.tz_offset_h * 60)))
+    return datetime.datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d %H:%M:%S ") + (a.tz_label or "")
 
 
 class Grabber(threading.Thread):
@@ -46,13 +53,15 @@ class Grabber(threading.Thread):
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.jpeg = None
-        self.clean_jpeg = None     # without burn-in (only differs when burn-in is on)
+        self.clean_jpeg = None     # without timestamp/overlay burn-in (only differs when one is on)
         self.frame_id = 0
         self.connected = False
         self.last_frame_time = 0.0
         self.fps = 0.0
         self.frame = None          # latest processed frame (for local preview)
-        self.raw = None            # latest full capture frame (area editor)
+        self.clean_frame = None    # latest sent picture without burn-in (virtual camera "sent")
+        self.raw = None            # latest full capture frame (area editor, virtual camera)
+        self.raw_time = 0.0
         self.out_size = (0, 0)
         self.resolution = (0, 0)
         self.boxes = ov.BoxWatcher()
@@ -89,7 +98,6 @@ class Grabber(threading.Thread):
     def process(self, frame):
         """Full capture frame -> (picture to send, burned picture or None)."""
         a = self.a
-        self.raw = frame
         self.boxes.update(frame, a.boxes, a.box_threshold)
         out = ov.apply_area(frame, a)
         if a.scale != 1.0:
@@ -97,14 +105,14 @@ class Grabber(threading.Thread):
         elif out is frame:
             out = frame.copy()
         self.out_size = (out.shape[1], out.shape[0])
-        if a.timestamp:
-            ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-            fs = max(0.4, out.shape[1] / 1100)
-            for col, th in (((0, 0, 0), 3), ((255, 255, 255), 1)):
-                cv2.putText(out, ts, (8, out.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, fs, col, th, cv2.LINE_AA)
         burned = None
-        if a.burn_overlay or a.burn_boxes:
+        if a.timestamp or a.burn_overlay or a.burn_boxes:
             burned = out.copy()
+            if a.timestamp:
+                ts = local_time(time.time(), a)
+                fs = max(0.4, out.shape[1] / 1100)
+                for col, th in (((0, 0, 0), 3), ((255, 255, 255), 1)):
+                    cv2.putText(burned, ts, (8, out.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, fs, col, th, cv2.LINE_AA)
             if a.burn_boxes:
                 ov.burn_boxes(burned, self.boxes.images())
             if a.burn_overlay and self.hub:
@@ -142,6 +150,7 @@ class Grabber(threading.Thread):
                     continue
                 fails = 0
                 now = time.time()
+                self.raw, self.raw_time = frame, now      # every frame (virtual camera)
                 if now - last_sent < interval:
                     continue  # keep draining the buffer, but throttle output
                 last_sent = now
@@ -163,6 +172,7 @@ class Grabber(threading.Thread):
                 with self.cond:
                     self.jpeg, self.clean_jpeg = data, clean
                     self.frame = burned if burned is not None else out
+                    self.clean_frame = out
                     self.frame_id += 1
                     dt = now - t_prev
                     self.fps = 0.9 * self.fps + 0.1 * (1.0 / dt if dt > 0 else 0)
@@ -211,6 +221,7 @@ SPEC = {
     "height": (int, 120, 4096, "reopen"), "mjpg": (bool, None, None, "reopen"),
     "fps": (float, 0.1, 30, "live"), "quality": (int, 10, 100, "live"),
     "scale": (float, 0.1, 1.0, "live"), "timestamp": (bool, None, None, "live"),
+    "tz_offset_h": (float, -12, 14, "live"), "tz_label": (str, None, None, "live"),
     "area_mode": (str, ov.AREA_MODES, None, "live"),
     "crop_x": (int, 0, 8192, "live"), "crop_y": (int, 0, 8192, "live"),
     "crop_w": (int, 16, 8192, "live"), "crop_h": (int, 16, 8192, "live"),
@@ -235,6 +246,9 @@ DEFAULTS = {
     "burn_overlay": False, "burn_boxes": False,
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
+    "tz_offset_h": 5.5, "tz_label": "SLST",
+    # virtual camera (window only)
+    "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     # remote control (window only, never changed from the web)
     "control_on": False, "control_port": "", "control_baud": 9600, "control_bytesize": 8,
     "control_parity": "none", "control_stopbits": 1, "control_flow": "none",
@@ -267,6 +281,7 @@ def current_settings(a):
     cx, cy, r = a.circle
     return {"device": a.device, "width": a.width, "height": a.height, "mjpg": bool(a.mjpg),
             "fps": a.fps, "quality": a.quality, "scale": a.scale, "timestamp": bool(a.timestamp),
+            "tz_offset_h": a.tz_offset_h, "tz_label": a.tz_label,
             "area_mode": a.area_mode, "crop_x": x, "crop_y": y, "crop_w": w, "crop_h": h,
             "circle_cx": cx, "circle_cy": cy, "circle_r": r,
             "boxes": a.boxes, "box_threshold": a.box_threshold,
@@ -532,6 +547,7 @@ def make_handler(grabber, args, stats):
                     "connected": grabber.connected, "fps": grabber.fps,
                     "age_s": time.time() - t if t else -1, "clients": stats["clients"],
                     "utc": utc_iso(t)[11:19] + " UTC" if t else "", "frame_time": t,
+                    "local": local_time(t, args) if t else "",
                     "width": grabber.out_size[0], "height": grabber.out_size[1],
                 })
             elif path == "/stream":
@@ -635,11 +651,14 @@ def _setup(a):
     ctl = rctl.ControlPort(os.path.join(HERE, "control_log.csv"))
     if a.control_on:
         ctl.open(control_cfg(a))
-    stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl}
+    cam = vcam.VirtualCam(g)
+    stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam}
     srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
     srv.daemon_threads = True
-    srv.radar_hub, srv.radar_control = hub, ctl
+    srv.radar_hub, srv.radar_control, srv.radar_vcam = hub, ctl, cam
     g.start()
+    if a.vcam_on:
+        cam.start_cam()
     return g, srv, stats
 
 
@@ -654,7 +673,8 @@ def start_server(a):
 
 def stop_server(g, srv):
     g.stop()
-    for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None)):
+    for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
+                 getattr(srv, "radar_vcam", None)):
         if part:
             part.stop() if hasattr(part, "stop") else part.close()
     srv.shutdown()
@@ -677,7 +697,10 @@ def main():
     p.add_argument("--range", dest="range_nm", type=float, help="radar range in NM (overlay)")
     p.add_argument("--orientation", choices=ov.ORIENTATIONS, help="N, H or C -up (overlay)")
     p.add_argument("--site-name", help="site name (OceanEye)")
-    p.add_argument("--timestamp", action="store_true", help="overlay UTC timestamp")
+    p.add_argument("--timestamp", action="store_true", help="burn the time into the video")
+    p.add_argument("--tz", dest="tz_offset_h", type=float, help="time zone, hours from UTC (default 5.5 = Sri Lanka)")
+    p.add_argument("--vcam", dest="vcam_on", action="store_true",
+                   help="also output the picture as a virtual camera (needs OBS Studio + pyvirtualcam)")
     p.add_argument("--host", default="0.0.0.0", help="0.0.0.0 = all IPv4 + IPv6 addresses"); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--user"); p.add_argument("--password", default="")
     p.add_argument("--save-dir", help="folder for periodic snapshots")

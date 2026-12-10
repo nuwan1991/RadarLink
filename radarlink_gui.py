@@ -16,6 +16,7 @@ import radarlink_control as rctl
 import radarlink_overlay as ov
 import radarlink_server as rs
 import radarlink_serial as rser
+import radarlink_vcam as vcam
 
 APP = about.APP_NAME
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,7 +24,8 @@ CONFIG = os.path.join(HERE, "radarlink_config.json")
 
 DEFAULTS = {
     "device": 0, "width": 1280, "height": 1024, "mjpg": False,
-    "fps": 5.0, "quality": 75, "scale": 1.0, "timestamp": True,
+    "fps": 5.0, "quality": 75, "scale": 1.0, "timestamp": True, "tz_offset_h": 5.5, "tz_label": "SLST",
+    "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     "area_mode": "full", "crop_x": 0, "crop_y": 0, "crop_w": 1024, "crop_h": 1024,
     "circle_cx": 640, "circle_cy": 512, "circle_r": 500, "box_threshold": 3.0,
     "host": "0.0.0.0", "port": 8080, "auth": True, "user": "radar", "password": "changeme",
@@ -344,8 +346,15 @@ class App(tk.Tk):
         self.scale_row(t, r, "Frame rate (fps)", "fps", cfg, 0.2, 25, 0.2); r += 1
         self.scale_row(t, r, "JPEG quality", "quality", cfg, 10, 100, 1); r += 1
         self.scale_row(t, r, "Scale", "scale", cfg, 0.2, 1.0, 0.05); r += 1
-        self.check(t, r, "Overlay UTC timestamp", "timestamp", cfg); r += 1
-        self.note(t, r, "Frame rate, quality, scale and timestamp apply live while streaming."); r += 1
+        self.check(t, r, "Burn the time into the video (VLC, snapshots, virtual camera 'sent')", "timestamp", cfg); r += 1
+        tz = ttk.Frame(t); tz.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        ttk.Label(tz, text="Time zone  UTC +").pack(side="left")
+        ttk.Entry(tz, width=5, textvariable=self.var("tz_offset_h", cfg)).pack(side="left", padx=2)
+        ttk.Label(tz, text="h  label").pack(side="left")
+        ttk.Entry(tz, width=6, textvariable=self.var("tz_label", cfg)).pack(side="left", padx=2)
+        ttk.Button(tz, text="Apply", command=lambda: self.apply_live(("tz_offset_h", "tz_label"), "Time zone")
+                   ).pack(side="left", padx=4)
+        self.note(t, r, "Sri Lanka = 5.5 h, SLST. Frame rate, quality, scale and timestamp apply live while streaming."); r += 1
         pf = ttk.LabelFrame(t, text="Bandwidth presets", padding=6)
         pf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=6)
         for i, (name, fps, q, sc) in enumerate((("LAN / fast", 10, 80, 1.0),
@@ -353,6 +362,23 @@ class App(tk.Tk):
                                                  ("VSAT / slow", 1, 50, 0.6))):
             ttk.Button(pf, text=name, command=lambda f=fps, q=q, s=sc: self.preset(f, q, s)
                        ).grid(row=0, column=i, padx=3)
+        r += 1
+        vf = ttk.LabelFrame(t, text="Virtual camera (for other software on this PC)", padding=6)
+        vf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=6); r += 1
+        ttk.Checkbutton(vf, text="Output the picture as a virtual camera", variable=self.var("vcam_on", cfg, tk.BooleanVar)
+                        ).grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(vf, text="Picture").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(vf, width=24, textvariable=self.var("vcam_source", cfg), state="readonly",
+                     values=list(vcam.SOURCES)).grid(row=1, column=1, columnspan=3, sticky="w")
+        ttk.Label(vf, text="Frame rate").grid(row=2, column=0, sticky="w")
+        ttk.Entry(vf, width=5, textvariable=self.var("vcam_fps", cfg)).grid(row=2, column=1, sticky="w")
+        ttk.Button(vf, text="Apply", command=self.apply_vcam).grid(row=2, column=2, padx=4)
+        self.lbl_vcam = ttk.Label(vf, text="", foreground="#333", wraplength=290, justify="left")
+        self.lbl_vcam.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Label(vf, text="full = whole capture picture, like the capture card; sent = the picture sent to "
+                           "viewers. In the other software choose the camera \"OBS Virtual Camera\". "
+                           "Needs OBS Studio installed.", foreground="#555", wraplength=290, justify="left"
+                  ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
     # --- Network tab
     def build_network(self, nb, cfg):
@@ -581,6 +607,39 @@ class App(tk.Tk):
             self.set_status(f"{what} applied")
         except ValueError as e:
             messagebox.showerror(APP, str(e))
+
+    def apply_vcam(self):
+        cfg = self.save_cfg(quiet=True)
+        if not cfg:
+            return
+        if not 1 <= cfg["vcam_fps"] <= 30:
+            messagebox.showerror(APP, "Virtual camera frame rate must be 1-30"); return
+        if not self.g:
+            self.set_status("Virtual camera settings saved - they apply when streaming starts"); return
+        a, cam = self.g.a, self.stats["vcam"]
+        a.vcam_on, a.vcam_source, a.vcam_fps = cfg["vcam_on"], cfg["vcam_source"], cfg["vcam_fps"]
+        if cfg["vcam_on"]:
+            if not cam.running:
+                cam.start_cam()
+            self.set_status("Virtual camera on")
+        else:
+            cam.stop(); self.set_status("Virtual camera off")
+
+    def show_vcam(self):
+        cam = self.stats.get("vcam") if self.g and self.stats else None
+        if not cam:
+            txt = "Not running (start streaming)" if self.v["vcam_on"].get() else "Off"
+        else:
+            st = cam.status()
+            if st["running"]:
+                txt = f"ON: '{st['device']}' {st['size'][0]}x{st['size'][1]}"
+            elif self.g.a.vcam_on:
+                txt = st["error"] or "Starting..."
+            else:
+                txt = "Off" + (f" - {st['error']}" if not st["available"] else "")
+        if not vcam.HAVE_VCAM and not txt.endswith("install.bat)"):
+            txt += "\npyvirtualcam is not installed (run install.bat)"
+        self.lbl_vcam.config(text=txt)
 
     def detect(self):
         self.lbl_detect.config(text="Searching for capture devices…")
@@ -899,6 +958,7 @@ class App(tk.Tk):
             self.sync_from_web()
         self.show_serial()
         self.show_control()
+        self.show_vcam()
         if g:
             ok = g.connected and g.last_frame_time and time.time() - g.last_frame_time < 5
             self.lbl_state.config(text="  LIVE  " if ok else "  NO SIGNAL  ",

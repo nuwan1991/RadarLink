@@ -14,26 +14,25 @@ _NAV = ('<a href="/">live view</a> &middot; <a href="/settings">settings</a> &mi
         '<a href="/control">control</a> &middot; <a href="/about">about &amp; help</a>')
 
 
-def _page(title, css, body, script=""):
+def _page(title, css, body, script="", foot=_FOOT):
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{E(title)}</title><style>
 .foot{{font-size:11px;color:#6a6;padding:8px 4px;text-align:center}}
-{css}</style></head><body>{body}{_FOOT}<script>{script}</script></body></html>"""
+{css}</style></head><body>{body}{foot}<script>{script}</script></body></html>"""
 
 
 # ------------------------------------------------------------------ live view
 VIEWER_CSS = """
 body{margin:0;background:#000;color:#9f9;font-family:sans-serif;text-align:center;overflow-x:hidden}
 a{color:#9cf}#s{padding:6px;font-size:14px}
-#tools{font-size:13px;padding:0 6px 4px}#tools label{margin:0 6px}
 #wrap{position:relative;display:inline-block;line-height:0}
 #v{display:block;max-width:100vw;max-height:84vh}
 body.tg #v{max-height:60vh}
 #ov,#bx{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
 #ov .t{pointer-events:auto;cursor:pointer}
 #bx img{position:absolute;image-rendering:auto;border:1px solid #555;box-sizing:border-box}
-#utc{position:absolute;left:0;right:0;bottom:4px;font:12px monospace;color:#fff;line-height:1.2;display:none}
+#vfoot{font-size:12px;color:#6a6;padding:5px 4px}#clock{color:#fff;font-family:monospace;font-size:13px}
 #nfn{position:absolute;left:25%;right:25%;top:4px;font:10px sans-serif;color:#ccc;line-height:1.2;display:none;
  text-shadow:0 0 3px #000}
 #info{position:absolute;display:none;background:#012c;color:#dfd;font:12px sans-serif;line-height:1.4;
@@ -45,17 +44,16 @@ table{border-collapse:collapse;width:100%}th,td{padding:2px 6px;border-bottom:1p
 th{color:#7c7;font-weight:normal}td:nth-child(2),th:nth-child(2){text-align:left}
 #own{color:#cfc;margin:4px 0}.dim{color:#585}"""
 
+_VFOOT = (f'<div id="vfoot"><span id="clock"></span> &middot; {E(about.CREDIT)} &middot; v{E(about.VERSION)} &middot; '
+          f'{E(about.COPYRIGHT)}</div>')
+
 VIEWER_BODY = f"""
 <div id="s"><b>RadarLink</b> <span class="dim">by {E(about.DESIGNER)}</span> &middot;
 <a href="/snapshot" target="_blank">snapshot</a> &middot; {_NAV} &middot; <span id="st"></span></div>
-<div id="tools"><label>Outside colour <input type="color" id="oc" value="#000000"></label>
-<label><input type="checkbox" id="ovon" checked> Target overlay</label>
-<label><input type="checkbox" id="bxon" checked> Data boxes</label>
-<select id="bxpos" title="Where data boxes are shown"><option value="side">beside picture</option>
-<option value="over">on picture</option></select></div>
-<div id="wrap"><img id="v" src="/stream" alt="radar">
+<div id="wrap"><img id="v" src="/stream?clean=1" alt="radar">
 <svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g></svg>
-<div id="bx"></div><div id="utc"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>
+<div id="bx"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>
+{_VFOOT}
 <div id="tp"><div id="own"></div><table><thead><tr><th>#</th><th>Name</th><th>Brg</th><th>Dist</th>
 <th>Spd</th><th>Crs</th><th>CPA</th><th>TCPA</th><th>Status</th><th>Age</th></tr></thead>
 <tbody id="tb"></tbody></table><div id="ns" class="dim"></div></div>"""
@@ -64,21 +62,19 @@ VIEWER_JS = r"""
 const $=id=>document.getElementById(id), SVG='http://www.w3.org/2000/svg';
 const n=(v,d=1)=>v==null?'-':v.toFixed(d);
 const LS=window.localStorage||{};
-$('oc').value=LS.rl_oc||'#000000';$('ovon').checked=LS.rl_ov!=='0';$('bxon').checked=LS.rl_bx!=='0';
-$('oc').oninput=()=>{LS.rl_oc=$('oc').value;drawDonut();};
-$('ovon').onchange=()=>{LS.rl_ov=$('ovon').checked?'1':'0';draw();};
-$('bxon').onchange=()=>{LS.rl_bx=$('bxon').checked?'1':'0';$('bx').style.display=$('bxon').checked?'':'none';};
-$('bx').style.display=$('bxon').checked?'':'none';
-$('bxpos').value=LS.rl_bp||'side';$('bxpos').onchange=()=>{LS.rl_bp=$('bxpos').value;placeBoxes();};
-let G=null, O=null, utc='';
+// view preferences of this browser (set on the settings page, "This browser's live view")
+const P={};function prefs(){P.oc=LS.rl_oc||'#000000';P.ov=LS.rl_ov!=='0';P.bx=LS.rl_bx!=='0';P.bp=LS.rl_bp||'side';
+ $('bx').style.display=P.bx?'':'none';}
+prefs();window.addEventListener('storage',()=>{prefs();drawDonut();draw();placeBoxes();});
+let G=null, O=null;
 function el(tag,attrs,parent){const e=document.createElementNS(SVG,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
 function drawDonut(){const d=$('donut');
- if(!G||O.area_mode!=='circle'||$('oc').value==='#000000'){d.setAttribute('d','');$('utc').style.display='none';return;}
+ if(!G||O.area_mode!=='circle'||P.oc==='#000000'){d.setAttribute('d','');return;}
  const {width:W,height:H,cx,cy,r}=G;
  d.setAttribute('d',`M0 0H${W}V${H}H0Z M${cx-r} ${cy}a${r} ${r} 0 1 0 ${2*r} 0a${r} ${r} 0 1 0 ${-2*r} 0Z`);
- d.setAttribute('fill',$('oc').value);$('utc').style.display='block';}
+ d.setAttribute('fill',P.oc);}
 function draw(){const g=$('tg');g.replaceChildren();
- const show=O&&$('ovon').checked&&O.points.length;$('nfn').style.display=show?'block':'none';
+ const show=O&&P.ov&&O.points.length;$('nfn').style.display=show?'block':'none';
  if(!show)return;const s=G.width/800, col={normal:'#4f4',danger:'#f33',stale:'#aaa'};
  for(const p of O.points){const c=col[p.style], gg=el('g',{class:'t'+(p.style==='danger'?' danger':'')},g);
   el('circle',{cx:p.x,cy:p.y,r:Math.max(5,7*s),fill:'none',stroke:c,'stroke-width':1.6*s},gg);
@@ -108,16 +104,16 @@ async function overlay(){try{const r=await fetch(location.origin+'/api/overlay')
  $('ov').setAttribute('viewBox',`0 0 ${G.width} ${G.height}`);
  document.body.classList.toggle('tg',O.serial.enabled);drawDonut();draw();placeBoxes();if(O.serial.enabled)table();}catch(e){}}
 overlay();setInterval(overlay,1000);
-setInterval(async()=>{try{const r=await fetch(location.origin+'/status');const j=await r.json();utc=j.utc||'';$('utc').textContent=utc;
+setInterval(async()=>{try{const r=await fetch(location.origin+'/status');const j=await r.json();$('clock').textContent=j.local||'';
  $('st').textContent=(j.connected?'SIGNAL OK':'NO SIGNAL')+' | '+j.fps.toFixed(1)+' fps | age '+j.age_s.toFixed(1)+'s | viewers '+j.clients;}
  catch(e){$('st').textContent='connection lost';}},1000);
-$('v').onerror=function(){setTimeout(()=>{this.src='/stream?'+Date.now()},2000)};
+$('v').onerror=function(){setTimeout(()=>{this.src='/stream?clean=1&t='+Date.now()},2000)};
 // ---- data boxes: only changed boxes are downloaded
 const BOX={};let bver=0,lastFull=0;
 // "beside": boxes go in the empty space left/right of the picture (not covering it), at up to
 // full capture size; if that space is too narrow (e.g. phone upright) they go on the picture corners.
 function placeBoxes(){const im=$('v'),Dw=im.clientWidth,Dh=im.clientHeight;if(!G||!Dw)return;
- const k=Dw/G.width, side=(document.documentElement.clientWidth-Dw)/2-12, beside=$('bxpos').value==='side'&&side>=70;
+ const k=Dw/G.width, side=(document.documentElement.clientWidth-Dw)/2-12, beside=P.bp==='side'&&side>=70;
  const order=['tl','tr','bl','br'],st={tl:0,tr:0,bl:0,br:0};let ai=0;
  for(const id of Object.keys(BOX).sort()){const b=BOX[id];let c=b.corner;if(c==='auto'){c=order[ai%4];ai++;}
   let bw=b.w*b.zoom*(beside?1:k),bh=b.h*b.zoom*(beside?1:k);
@@ -138,7 +134,7 @@ boxes();"""
 
 
 def viewer():
-    return _page("RadarLink", VIEWER_CSS, VIEWER_BODY, VIEWER_JS)
+    return _page("RadarLink", VIEWER_CSS, VIEWER_BODY, VIEWER_JS, foot="")
 
 
 # ------------------------------------------------------------------ settings
@@ -169,9 +165,20 @@ Turn on <i>Require login</i> in the RadarLink window (Network tab) when testing 
 <div class="row"><label>Frame rate (fps)</label><input type="range" id="fps" min="0.2" max="25" step="0.2"><span class="v" id="fps_v"></span></div>
 <div class="row"><label>JPEG quality</label><input type="range" id="quality" min="10" max="100" step="1"><span class="v" id="quality_v"></span></div>
 <div class="row"><label>Scale</label><input type="range" id="scale" min="0.2" max="1" step="0.05"><span class="v" id="scale_v"></span></div>
-<div class="row"><label>Timestamp</label><input type="checkbox" id="timestamp"></div>
+<div class="row"><label>Timestamp</label><input type="checkbox" id="timestamp">
+<span class="note">burned into the video for VLC, snapshots and other software (the live view shows its own clock)</span></div>
+<div class="row"><label>Time zone</label>UTC + <input type="number" id="tz_offset_h" step="0.25" min="-12" max="14"> h
+label <input type="text" id="tz_label" style="width:70px"><button id="apply_tz">Apply</button>
+<span class="note">Sri Lanka = 5.5, SLST</span></div>
 <div class="row"><label>Presets</label><button data-p="10,80,1">LAN / fast</button>
 <button data-p="5,75,1">Normal</button><button data-p="1,50,0.6">VSAT / slow</button></div>
+
+<h2>This browser's live view</h2>
+<div class="row"><label>Outside colour</label><input type="color" id="p_oc"><span class="note">shown outside the radar circle (black = none)</span></div>
+<div class="row"><label>Show</label><label style="min-width:0"><input type="checkbox" id="p_ov"> target overlay</label>
+<label style="min-width:0"><input type="checkbox" id="p_bx"> data boxes</label>
+<select id="p_bp"><option value="side">beside picture</option><option value="over">on picture</option></select></div>
+<div class="note">Saved in this browser only; each viewer can choose its own.</div>
 
 <h2>Capture area &amp; radar circle</h2>
 <div class="row"><label>Area sent</label>
@@ -269,7 +276,11 @@ for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{const[f,q,s]
  $('fps').value=f;$('quality').value=q;$('scale').value=s;send(['fps','quality','scale']);};
 $('res').onchange=()=>{if($('res').value){const[w,h]=$('res').value.split('x');setv('width',w);setv('height',h);}};
 $('apply_cap').onclick=()=>send(CAP);$('apply_ser').onclick=()=>send(SER);$('apply_ovl').onclick=()=>send(OVL);
-$('apply_site').onclick=()=>send(SITE);
+$('apply_site').onclick=()=>send(SITE);$('apply_tz').onclick=()=>send(['tz_offset_h','tz_label']);
+{const LS=window.localStorage||{};$('p_oc').value=LS.rl_oc||'#000000';$('p_ov').checked=LS.rl_ov!=='0';
+ $('p_bx').checked=LS.rl_bx!=='0';$('p_bp').value=LS.rl_bp||'side';
+ $('p_oc').oninput=()=>LS.rl_oc=$('p_oc').value;$('p_ov').onchange=()=>LS.rl_ov=$('p_ov').checked?'1':'0';
+ $('p_bx').onchange=()=>LS.rl_bx=$('p_bx').checked?'1':'0';$('p_bp').onchange=()=>LS.rl_bp=$('p_bp').value;}
 $('apply_area').onclick=()=>{const b={area_mode:[...document.getElementsByName('area')].find(r=>r.checked)?.value||'full'};
  for(const k of AREA)b[k]=val(k);post(b);};
 for(const r of document.getElementsByName('area'))r.onchange=()=>{DIRTY.add('area_mode');drawEd();};

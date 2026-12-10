@@ -142,6 +142,13 @@ RadarLink sends exactly the bytes configured. Safeguards:
 3. Rate limited; every command (sent or refused) is written to `control_log.csv`.
 4. The window's test terminal can send raw text/hex locally to work out the radar's format; replies are shown.
 
+## Virtual camera (optional)
+Other software on the radar PC can receive the picture as a camera named **OBS Virtual Camera** while
+RadarLink uses the capture card: Stream tab, *Virtual camera*. Picture *full* = the whole capture picture,
+*sent* = the picture sent to viewers. Needs **OBS Studio** installed (it provides the driver; OBS does not need to
+run) and the `pyvirtualcam` package, which `install.bat` tries to install as an optional step.
+RadarLink works normally without either.
+
 ## OceanEye / other software
 `GET /api/site` returns the site name and antenna position, version, stream URLs, picture size and the radar
 circle in picture pixels (`cx`, `cy`, `r`) with range, orientation and north correction. Each MJPEG part carries
