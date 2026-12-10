@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# RadarLink - Radar Capture & Remote Monitoring
+# (c) 2026 LCDR (L) WKMND Bandara. All rights reserved.
 """RadarLink viewer - remote-side receiver: displays the radar stream and optionally records/saves it.
 Usage: python radarlink_viewer.py http://SHIP_IP:8080/stream [--user u --password p] [--record out.avi]
 """

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# RadarLink - Radar Capture & Remote Monitoring
+# (c) 2026 LCDR (L) WKMND Bandara. All rights reserved.
 """
 RadarLink serial module - reads NMEA 0183 / IEC 61162 data from the radar
 (tracked targets TTM/TLL, own ship OSD, AIS !VDM, position, heading ...)
@@ -75,6 +77,7 @@ class NmeaState:
         self.latest = {}                               # sentence type -> line
         self.targets = {}                              # number -> dict
         self.own = {}
+        self.radar = {}                                # from RSD: range_nm, rotation
         self.seq = 0
         self.total = 0
         self.bad = 0
@@ -129,6 +132,13 @@ class NmeaState:
         elif stype == "OSD" and len(f) >= 10:
             self.own.update({"hdg": _f(f[1]), "crs": _f(f[3]), "spd": _f(f[5]),
                              "spd_units": f[9], "time": now})
+        elif stype == "RSD" and len(f) >= 14:
+            rng = _f(f[11])
+            if rng:
+                rng *= {"K": 1 / 1.852, "S": 0.868976}.get(f[12], 1.0)
+                self.radar.update({"range_nm": rng, "time": now})
+            if f[13] in ("N", "H", "C"):
+                self.radar.update({"rotation": f[13], "time": now})
         elif stype in ("HDT", "THS") and len(f) >= 2:
             self.own.update({"hdg": _f(f[1]), "time": now})
         elif stype == "RMC" and len(f) >= 9 and f[2] == "A":
@@ -150,6 +160,15 @@ class NmeaState:
                 own["age_s"] = round(now - own.pop("time", now), 1)
         out.sort(key=lambda t: (t["dist"] is None, t.get("dist") or 0))
         return out, own
+
+    def radar_info(self, max_age=30):
+        """Latest RSD range/orientation, or {} if none recently."""
+        with self.lock:
+            r = dict(self.radar)
+        if not r or time.time() - r.get("time", 0) > max_age:
+            return {}
+        r.pop("time", None)
+        return r
 
     def lines_since(self, seq):
         with self.lock:

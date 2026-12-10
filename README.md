@@ -1,11 +1,22 @@
 # RadarLink
 
+**RadarLink by LCDR (L) WKMND Bandara** · v1.1.0 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
+
 Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture card (UVC, appears as a camera) and streams it over IP to a remote location.
 
 ## Features
 - Live MJPEG stream viewable in any web browser, VLC, or the included viewer
 - Snapshot endpoint and periodic snapshot archive (one folder per day)
-- Optional UTC timestamp overlay, crop and scaling
+- Optional UTC timestamp overlay and scaling
+- **Capture area**: full picture, a box, or only the radar **circle** (outside sent as black = least bandwidth);
+  each viewer chooses the colour shown outside the circle
+- **Data boxes**: up to 8 small areas of the radar screen (range, heading, alarms…) shown in the picture corners,
+  re-sent only when their content changes
+- **Target overlay**: tracked targets (TTM) drawn on the live picture with 6-minute vectors, labels, tap-for-details,
+  blinking red when CPA/TCPA is dangerous; range/orientation follow the radar (RSD) or are set manually
+- **Remote control output** (separate serial port to the radar keyboard), with strict safeguards
+- **OceanEye-ready**: `/api/site` describes the site and the picture geometry; every frame carries its capture time
+- About & help tab / page with the designer details and a user guide
 - Bandwidth control (frame rate, JPEG quality, scale) — suitable for VSAT links
 - Basic password protection (optional)
 - Automatic reconnect if the capture card or video signal is lost
@@ -24,7 +35,7 @@ Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture ca
 4. Double-click `start_radarlink.bat` to open the RadarLink window.
 5. **Capture** tab: press **Detect**, pick the capture card number and resolution.
    **Network** tab: change the password. Then press **▶ Start streaming**.
-6. Optional: **Archive & System** tab → *Run RadarLink when Windows starts* + *Start streaming automatically*.
+6. Optional: **System** tab → *Run RadarLink when Windows starts* + *Start streaming automatically*.
 
 Settings are saved in `radarlink_config.json`. `start_radarlink_console.bat` runs without a window (command-line mode).
 
@@ -32,11 +43,14 @@ Settings are saved in `radarlink_config.json`. `start_radarlink_console.bat` run
 | Area | What it does |
 |---|---|
 | Top buttons | Start / Stop, Apply (restart with new settings), Save, open web viewer, save snapshot; LIVE / NO SIGNAL indicator |
-| Capture tab | Device detection & selection, resolution, MJPG mode, crop region |
+| Capture tab | Device detection & selection, resolution, MJPG mode, capture area (full / box / circle), data box threshold, web area editor |
 | Stream tab | Frame rate, JPEG quality, scale, timestamp (apply live), bandwidth presets LAN / Normal / VSAT |
 | Network tab | Listen address, port, login, and the addresses remote viewers should open |
-| Archive & System tab | Snapshot archive folder & interval, autostart, run at Windows startup |
+| System tab | Snapshot archive folder & interval, autostart, run at Windows startup |
 | Serial tab | Radar serial port, baud rate, NMEA TCP port, live serial status |
+| Overlay tab | Range, orientation, north correction, vectors, CPA/TCPA alarm limits, burn-in, site name & position |
+| Control tab | Control output port, commands, ALLOW REMOTE CONTROL switch, local test terminal, replies and log |
+| About tab | Designer details, version, copyright and the user guide |
 | Status bar | Input resolution, fps, frame size, estimated bandwidth per viewer, viewers connected |
 
 ## Command-line usage (no window)
@@ -53,7 +67,13 @@ python radarlink_server.py --device 1 --width 1280 --height 1024 --fps 5 --times
 | `http://<IP>:8080/stream` | Raw MJPEG stream |
 | `http://<IP>:8080/snapshot` | Latest single JPEG |
 | `http://<IP>:8080/status` | JSON status |
-| `http://<IP>:8080/settings` | Web settings page (stream, capture, serial) |
+| `http://<IP>:8080/settings` | Web settings page (stream, capture area editor, data boxes, overlay, site, serial) |
+| `http://<IP>:8080/about` | About & help |
+| `http://<IP>:8080/control` | Remote control page (see below) |
+| `http://<IP>:8080/stream?clean=1` | Stream without burned-in overlay/boxes |
+| `http://<IP>:8080/api/site` | Site, version, stream URLs and picture geometry (JSON, for OceanEye) |
+| `http://<IP>:8080/api/overlay` | Targets projected onto the picture (JSON) |
+| `http://<IP>:8080/api/boxes?since=V&wait=S` | Data boxes changed since version V (long-poll); images at `/box/<id>.png` |
 | `http://<IP>:8080/api/targets` | Tracked targets + own ship (JSON) |
 | `http://<IP>:8080/api/nmea` | Last 100 NMEA sentences (JSON) |
 | `http://<IP>:8080/nmea/raw` | Live raw NMEA text stream |
@@ -78,7 +98,11 @@ Keys: `s` snapshot, `q` quit.
 | `--fps` | Output frame rate (default 5) |
 | `--quality` | JPEG quality 1–100 (default 75) |
 | `--scale` | Resize factor, e.g. 0.6 |
-| `--crop X Y W H` | Crop region |
+| `--crop X Y W H` | Box capture area |
+| `--circle CX CY R` | Radar circle (capture pixels) |
+| `--area full\|box\|circle` | Capture area to send |
+| `--range NM`, `--orientation N\|H\|C` | Overlay calibration |
+| `--site-name NAME` | Site name for OceanEye |
 | `--timestamp` | Overlay UTC time |
 | `--save-dir`, `--save-every` | Snapshot archive folder and interval (s) |
 | `--user`, `--password` | Basic auth |
@@ -102,7 +126,32 @@ Low bandwidth example: `--fps 1 --scale 0.6 --quality 50`
 5. For other computers on the LAN to use port 10110, allow it in the Windows firewall (as administrator):
    `netsh advfirewall firewall add rule name="RadarLink NMEA 10110" dir=in action=allow protocol=TCP localport=10110`
 
+## Capture area, data boxes and overlay
+Open **settings** in the web page (or *Area editor (web)…* in the window). The full capture picture is shown:
+- *Box area*: drag a rectangle. *Radar circle*: click the centre, then a point on the edge. Choose *Area sent* and press **Apply capture area**.
+- *Data box*: drag around a readout (range, heading, alarm…), give it a label and a corner, press **Save data boxes**.
+- The radar circle also positions the target overlay. Set the range and orientation on the Overlay tab, or tick
+  *Follow the radar (RSD)* so they follow the radar's own RSD sentence.
+
+## Remote control (radar keyboard)
+Uses a **separate** serial port (never the radar data input). The command format for the radar is defined later;
+RadarLink sends exactly the bytes configured. Safeguards:
+1. Commands are defined only in the window on the radar PC (name + ASCII or hex data); the web page can only press them.
+2. Remote use needs **login on**, a **control password**, and the **ALLOW REMOTE CONTROL** switch in the window,
+   which is off at every start and turns itself off after the idle time (default 30 min).
+3. Rate limited; every command (sent or refused) is written to `control_log.csv`.
+4. The window's test terminal can send raw text/hex locally to work out the radar's format; replies are shown.
+
+## OceanEye / other software
+`GET /api/site` returns the site name and antenna position, version, stream URLs, picture size and the radar
+circle in picture pixels (`cx`, `cy`, `r`) with range, orientation and north correction. Each MJPEG part carries
+`X-Timestamp` (Unix seconds) and `X-Capture-UTC` headers. In circle mode, black outside the circle means "no data".
+
 ## Notes
+- The target overlay and data boxes are monitoring aids only - **not for navigation**; the radar display is the reference.
 - Take the video from the radar's external monitor output (use a VGA/DVI splitter) so the bridge display is unaffected.
 - For access over the internet, use a VPN (WireGuard, Tailscale, ZeroTier) instead of exposing the port directly.
 - RadarLink is an independent tool and is not affiliated with Furuno.
+
+---
+© 2026 LCDR (L) WKMND Bandara. All rights reserved. Unauthorised copying, modification or distribution is not permitted.
