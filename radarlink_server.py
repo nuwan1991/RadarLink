@@ -8,7 +8,8 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
   /                  live web viewer (overlay, data boxes, outside colour)
   /stream            MJPEG live stream (browser, VLC, OpenCV); ?clean=1 = no timestamp/overlay burn-in
                      every part carries X-Timestamp (unix) and X-Capture-UTC headers
-  /snapshot          latest JPEG (?raw=1 = full capture picture, for the area editor)
+  /stream?fmt=png    few-colour PNG stream (web live view; see radarlink_palette.py)
+  /snapshot          latest JPEG (?raw=1 = full capture picture, for the area editor; ?fmt=png)
   /status            JSON status
   /settings          web settings page          /api/settings (GET / POST JSON)
   /about             about & help page          /about/photo.png
@@ -27,11 +28,12 @@ import cv2
 import radarlink_about as about
 import radarlink_control as rctl
 import radarlink_overlay as ov
+import radarlink_palette as rpal
 import radarlink_serial as rser
 import radarlink_vcam as vcam
 import radarlink_web as web
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))  # exe: its own folder
 
 
 def utc_iso(t):
@@ -60,6 +62,8 @@ class Grabber(threading.Thread):
         self.fps = 0.0
         self.frame = None          # latest processed frame (for local preview)
         self.clean_frame = None    # latest sent picture without burn-in (virtual camera "sent")
+        self.png = None            # latest few-colour PNG (when enabled)
+        self._pal = None           # (palette list, Palette)
         self.raw = None            # latest full capture frame (area editor, virtual camera)
         self.raw_time = 0.0
         self.out_size = (0, 0)
@@ -120,6 +124,20 @@ class Grabber(threading.Thread):
                 ov.draw_overlay(burned, targets, own, self.geometry(), a)
         return out, burned
 
+    def palette(self, frame):
+        """Palette for the PNG picture; learned from the picture when empty (first use / re-learn)."""
+        a = self.a
+        if not a.png_palette:
+            a.png_palette = rpal.Palette(rpal.learn(frame, a.png_colours)).hex()
+            print(f"[+] Learned {len(a.png_palette)} picture colours for PNG")
+            try:
+                save_config(a)
+            except OSError:
+                pass
+        if self._pal is None or self._pal[0] != a.png_palette:
+            self._pal = (list(a.png_palette), rpal.Palette(rpal.from_hex(a.png_palette)))
+        return self._pal[1]
+
     def run(self):
         interval = 1.0 / self.a.fps
         last_save = 0.0
@@ -165,12 +183,18 @@ class Grabber(threading.Thread):
                 if not ok:
                     continue
                 data = buf.tobytes()
+                png = None
+                if self.a.png_on:
+                    try:
+                        png = self.palette(out).png(out)
+                    except (ValueError, cv2.error) as e:
+                        print(f"[!] PNG error: {e}")
                 clean = data
                 if burned is not None:
                     ok2, buf2 = cv2.imencode(".jpg", out, q)
                     clean = buf2.tobytes() if ok2 else data
                 with self.cond:
-                    self.jpeg, self.clean_jpeg = data, clean
+                    self.jpeg, self.clean_jpeg, self.png = data, clean, png
                     self.frame = burned if burned is not None else out
                     self.clean_frame = out
                     self.frame_id += 1
@@ -194,10 +218,13 @@ class Grabber(threading.Thread):
         with open(os.path.join(folder, d.strftime("radar_%H%M%S.jpg")), "wb") as f:
             f.write(data)
 
-    def wait_frame(self, last_id, timeout=5.0, clean=False):
+    def wait_frame(self, last_id, timeout=5.0, clean=False, png=False):
+        """Latest picture: PNG if asked and available (else the clean JPEG), clean or burned JPEG."""
         with self.cond:
             self.cond.wait_for(lambda: self.frame_id != last_id, timeout=timeout)
-            return self.frame_id, (self.clean_jpeg if clean else self.jpeg), self.last_frame_time
+            if png and self.png is not None:
+                return self.frame_id, self.png, self.last_frame_time
+            return self.frame_id, (self.clean_jpeg if clean or png else self.jpeg), self.last_frame_time
 
 
 def effective_geometry(a, hub, out_w, out_h):
@@ -233,6 +260,8 @@ SPEC = {
     "vector_min": (float, 0, 60, "live"), "cpa_nm": (float, 0, 20, "live"),
     "tcpa_min": (float, 0, 120, "live"), "labels": (bool, None, None, "live"),
     "burn_overlay": (bool, None, None, "live"), "burn_boxes": (bool, None, None, "live"),
+    "png_on": (bool, None, None, "live"), "png_colours": (int, 2, 64, "live"),
+    "png_palette": (list, rpal.validate_palette, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
     "serial_on": (bool, None, None, "serial"), "serial_port": (str, None, None, "serial"),
@@ -244,6 +273,7 @@ DEFAULTS = {
     "range_nm": 6.0, "orientation": "N", "north_corr": 0.0, "rsd_auto": True,
     "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
     "burn_overlay": False, "burn_boxes": False,
+    "png_on": False, "png_colours": 16, "png_palette": [],
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
     "tz_offset_h": 5.5, "tz_label": "SLST",
@@ -289,6 +319,7 @@ def current_settings(a):
             "rsd_auto": bool(a.rsd_auto), "vector_min": a.vector_min, "cpa_nm": a.cpa_nm,
             "tcpa_min": a.tcpa_min, "labels": bool(a.labels),
             "burn_overlay": bool(a.burn_overlay), "burn_boxes": bool(a.burn_boxes),
+            "png_on": bool(a.png_on), "png_colours": a.png_colours, "png_palette": a.png_palette,
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
             "serial_baud": a.serial_baud}
@@ -335,6 +366,9 @@ def apply_settings(a, grabber, hub, stats, updates):
         elif typ in (int, float) and not lo <= v <= hi:
             raise ValueError(f"'{k}' must be between {lo} and {hi}")
         clean[k] = v
+    picture_keys = ("png_colours", "device", "width", "height", "area_mode")
+    if "png_palette" not in clean and any(k in clean and clean[k] != getattr(a, k) for k in picture_keys):
+        clean["png_palette"] = []        # different picture or number of colours: learn the colours again
     effects = set()
     for k, v in clean.items():
         if k in ("crop_x", "crop_y", "crop_w", "crop_h"):
@@ -417,7 +451,7 @@ def make_handler(grabber, args, stats):
             if not self.check_auth():
                 return
             path = urllib.parse.urlsplit(self.path).path
-            if path not in ("/api/settings", "/api/control"):
+            if path not in ("/api/settings", "/api/control", "/api/palette/learn"):
                 self.send_error(404); return
             try:
                 data = self.read_json()
@@ -425,6 +459,10 @@ def make_handler(grabber, args, stats):
                 self.send_json({"error": str(e)}, 415); return
             except ValueError as e:
                 self.send_json({"error": str(e)}, 400); return
+            if path == "/api/palette/learn":
+                args.png_palette = []                        # learned again from the next frame
+                stats["version"] = stats.get("version", 0) + 1
+                self.send_json({"ok": True}); return
             if path == "/api/settings":
                 try:
                     effects = apply_settings(args, grabber, stats.get("hub"), stats, data)
@@ -499,6 +537,7 @@ def make_handler(grabber, args, stats):
                                                      "range_nm": args.range_nm, "orientation": args.orientation,
                                                      "north_corr": args.north_corr, "range_source": "manual"}
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
+                                "png": bool(args.png_on),
                                 "points": ov.project(targets, own, geom, args) if w else [],
                                 "targets": targets, "own": own,
                                 "serial": hub.status() if hub else {"enabled": False}})
@@ -532,11 +571,12 @@ def make_handler(grabber, args, stats):
                         self.send_error(503, "No frame yet"); return
                     ok, buf = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     self.send_body(buf.tobytes(), "image/jpeg"); return
-                _, jpg, t = grabber.wait_frame(-1, 0, clean=q.get("clean") == ["1"])
+                want_png = q.get("fmt") == ["png"]
+                _, jpg, t = grabber.wait_frame(-1, 0, clean=q.get("clean") == ["1"], png=want_png)
                 if not jpg:
                     self.send_error(503, "No frame yet"); return
                 self.send_response(200)
-                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Type", "image/png" if jpg[:4] == b"\x89PNG" else "image/jpeg")
                 self.send_header("Content-Length", str(len(jpg)))
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Timestamp", f"{t:.3f}")
@@ -548,14 +588,16 @@ def make_handler(grabber, args, stats):
                     "age_s": time.time() - t if t else -1, "clients": stats["clients"],
                     "utc": utc_iso(t)[11:19] + " UTC" if t else "", "frame_time": t,
                     "local": local_time(t, args) if t else "",
+                    "jpeg_kb": round(len(grabber.clean_jpeg or b"") / 1024, 1),
+                    "png_kb": round(len(grabber.png) / 1024, 1) if grabber.png else None,
                     "width": grabber.out_size[0], "height": grabber.out_size[1],
                 })
             elif path == "/stream":
-                self.stream(clean=q.get("clean") == ["1"])
+                self.stream(clean=q.get("clean") == ["1"], png=q.get("fmt") == ["png"])
             else:
                 self.send_error(404)
 
-        def stream(self, clean):
+        def stream(self, clean, png=False):
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-cache")
@@ -564,11 +606,12 @@ def make_handler(grabber, args, stats):
             last = -1
             try:
                 while not grabber.stop_event.is_set():
-                    fid, jpg, t = grabber.wait_frame(last, clean=clean)
+                    fid, jpg, t = grabber.wait_frame(last, clean=clean, png=png)
                     if jpg is None or fid == last:
                         continue
                     last = fid
-                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
+                    ctype = b"image/png" if jpg[:4] == b"\x89PNG" else b"image/jpeg"
+                    self.wfile.write(b"--frame\r\nContent-Type: " + ctype + b"\r\n")
                     self.wfile.write(f"Content-Length: {len(jpg)}\r\nX-Timestamp: {t:.3f}\r\n"
                                      f"X-Capture-UTC: {utc_iso(t)}\r\n\r\n".encode())
                     self.wfile.write(jpg); self.wfile.write(b"\r\n")

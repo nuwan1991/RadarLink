@@ -6,3 +6,5 @@ snapshots/
 radarlink_config.json
 control_log.csv
 *.json.tmp
+build/
+portable/

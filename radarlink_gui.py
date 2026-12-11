@@ -19,13 +19,13 @@ import radarlink_serial as rser
 import radarlink_vcam as vcam
 
 APP = about.APP_NAME
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))  # exe: its own folder
 CONFIG = os.path.join(HERE, "radarlink_config.json")
 
 DEFAULTS = {
     "device": 0, "width": 1280, "height": 1024, "mjpg": False,
     "fps": 5.0, "quality": 75, "scale": 1.0, "timestamp": True, "tz_offset_h": 5.5, "tz_label": "SLST",
-    "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
+    "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0, "png_on": False, "png_colours": 16,
     "area_mode": "full", "crop_x": 0, "crop_y": 0, "crop_w": 1024, "crop_h": 1024,
     "circle_cx": 640, "circle_cy": 512, "circle_r": 500, "box_threshold": 3.0,
     "host": "0.0.0.0", "port": 8080, "auth": True, "user": "radar", "password": "changeme",
@@ -40,7 +40,7 @@ DEFAULTS = {
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
     "control_line_ending": "CRLF", "control_password": "", "control_idle_min": 30.0,
 }
-LISTS = {"boxes": [], "control_commands": []}          # list settings (not shown as single fields)
+LISTS = {"boxes": [], "control_commands": [], "png_palette": []}          # list settings (not shown as single fields)
 RESOLUTIONS = ["640x480", "800x600", "1024x768", "1280x720", "1280x1024",
                "1366x768", "1600x1200", "1920x1080"]
 AREA_KEYS = ("area_mode", "crop_x", "crop_y", "crop_w", "crop_h", "circle_cx", "circle_cy", "circle_r",
@@ -182,6 +182,8 @@ class App(tk.Tk):
             raise ValueError("Frame rate and scale must be greater than 0")
         if cfg["circle_r"] < 8 or cfg["range_nm"] <= 0:
             raise ValueError("Circle radius must be at least 8 and range greater than 0")
+        if self.g:                                  # the palette is learned by the running server
+            self.lists["png_palette"] = list(self.g.a.png_palette)
         cfg.update({k: list(v) for k, v in self.lists.items()})
         return cfg
 
@@ -211,6 +213,7 @@ class App(tk.Tk):
         a.circle = [c["circle_cx"], c["circle_cy"], c["circle_r"]]
         a.boxes = list(c["boxes"])
         a.control_commands = list(c["control_commands"])
+        a.png_palette = list(c["png_palette"])
         a.config_path = CONFIG
         a.user = c["user"] if c["auth"] and c["user"] else None
         a.save_dir = c["save_dir"] if c["save_on"] else None
@@ -363,6 +366,20 @@ class App(tk.Tk):
             ttk.Button(pf, text=name, command=lambda f=fps, q=q, s=sc: self.preset(f, q, s)
                        ).grid(row=0, column=i, padx=3)
         r += 1
+        pg = ttk.LabelFrame(t, text="Web live view picture", padding=6)
+        pg.grid(row=r, column=0, columnspan=3, sticky="ew", pady=6); r += 1
+        ttk.Checkbutton(pg, text="Few-colour PNG (smaller, exact colours)", variable=self.var("png_on", cfg, tk.BooleanVar)
+                        ).grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(pg, text="Up to").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(pg, width=4, textvariable=self.var("png_colours", cfg), state="readonly",
+                     values=["4", "8", "16", "32", "64"]).grid(row=1, column=1, sticky="w")
+        ttk.Label(pg, text="colours").grid(row=1, column=2, sticky="w")
+        bf = ttk.Frame(pg); bf.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Button(bf, text="Apply", command=lambda: self.apply_live(("png_on", "png_colours"), "Picture format")
+                   ).pack(side="left")
+        ttk.Button(bf, text="Re-learn colours", command=self.relearn).pack(side="left", padx=4)
+        self.lbl_png = ttk.Label(pg, text="", foreground="#333", wraplength=290, justify="left")
+        self.lbl_png.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
         vf = ttk.LabelFrame(t, text="Virtual camera (for other software on this PC)", padding=6)
         vf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=6); r += 1
         ttk.Checkbutton(vf, text="Output the picture as a virtual camera", variable=self.var("vcam_on", cfg, tk.BooleanVar)
@@ -608,6 +625,23 @@ class App(tk.Tk):
         except ValueError as e:
             messagebox.showerror(APP, str(e))
 
+    def relearn(self):
+        if not self.g:
+            self.lists["png_palette"] = []; self.save_cfg(quiet=True)
+            self.set_status("Colours will be learned when streaming starts"); return
+        self.g.a.png_palette = []
+        self.set_status("Colours will be learned again from the next picture")
+
+    def show_png(self):
+        g = self.g
+        if not g:
+            self.lbl_png.config(text=""); return
+        if not g.a.png_on:
+            self.lbl_png.config(text=f"Off - JPEG frame {len(g.clean_jpeg or b'') / 1024:.0f} KB"); return
+        jk, pk = len(g.clean_jpeg or b"") / 1024, len(g.png or b"") / 1024
+        self.lbl_png.config(text=f"{len(g.a.png_palette)} colours | PNG {pk:.0f} KB vs JPEG {jk:.0f} KB"
+                                 + (f" ({100 * pk / jk:.0f}%)" if jk else ""))
+
     def apply_vcam(self):
         cfg = self.save_cfg(quiet=True)
         if not cfg:
@@ -743,11 +777,15 @@ class App(tk.Tk):
     def add_startup(self):
         startup = os.path.join(os.environ.get("APPDATA", ""),
                                r"Microsoft\Windows\Start Menu\Programs\Startup")
-        exe = sys.executable.replace("python.exe", "pythonw.exe")
+        if getattr(sys, "frozen", False):                # packaged RadarLink.exe
+            cmd = f'start "" "{sys.executable}"'
+        else:
+            exe = sys.executable.replace("python.exe", "pythonw.exe")
+            cmd = f'start "" "{exe}" "{os.path.join(HERE, "radarlink_gui.py")}"'
         path = os.path.join(startup, "RadarLink.bat")
         try:
             with open(path, "w") as f:
-                f.write(f'@echo off\ncd /d "{HERE}"\nstart "" "{exe}" "{os.path.join(HERE, "radarlink_gui.py")}"\n')
+                f.write(f'@echo off\ncd /d "{HERE}"\n{cmd}\n')
         except OSError as e:
             messagebox.showerror(APP, str(e)); return
         self.v["autostart"].set(True); self.save_cfg(quiet=True)
@@ -959,6 +997,7 @@ class App(tk.Tk):
         self.show_serial()
         self.show_control()
         self.show_vcam()
+        self.show_png()
         if g:
             ok = g.connected and g.last_frame_time and time.time() - g.last_frame_time < 5
             self.lbl_state.config(text="  LIVE  " if ok else "  NO SIGNAL  ",

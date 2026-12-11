@@ -66,7 +66,8 @@ const LS=window.localStorage||{};
 const P={};function prefs(){P.oc=LS.rl_oc||'#000000';P.ov=LS.rl_ov!=='0';P.bx=LS.rl_bx!=='0';P.bp=LS.rl_bp||'side';
  $('bx').style.display=P.bx?'':'none';}
 prefs();window.addEventListener('storage',()=>{prefs();drawDonut();draw();placeBoxes();});
-let G=null, O=null;
+let G=null, O=null, FMT='jpeg';
+const SRC=()=>FMT==='png'?'/stream?fmt=png':'/stream?clean=1';
 function el(tag,attrs,parent){const e=document.createElementNS(SVG,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
 function drawDonut(){const d=$('donut');
  if(!G||O.area_mode!=='circle'||P.oc==='#000000'){d.setAttribute('d','');return;}
@@ -101,13 +102,14 @@ function table(){const tb=$('tb');tb.replaceChildren();const o=O.own||{};
  const s=O.serial;$('ns').textContent='Serial '+s.port+' @ '+s.baud+': '+(s.connected?'connected':'not connected')+
   ' | '+s.rate+' sentences/s | NMEA TCP port '+s.tcp_port+' ('+s.tcp_clients+' clients)'+(s.error?' | '+s.error:'');}
 async function overlay(){try{const r=await fetch(location.origin+'/api/overlay');O=await r.json();G=O.geom;
+ const f=O.png?'png':'jpeg';if(f!==FMT){FMT=f;$('v').src=SRC()+'&t='+Date.now();}
  $('ov').setAttribute('viewBox',`0 0 ${G.width} ${G.height}`);
  document.body.classList.toggle('tg',O.serial.enabled);drawDonut();draw();placeBoxes();if(O.serial.enabled)table();}catch(e){}}
 overlay();setInterval(overlay,1000);
 setInterval(async()=>{try{const r=await fetch(location.origin+'/status');const j=await r.json();$('clock').textContent=j.local||'';
  $('st').textContent=(j.connected?'SIGNAL OK':'NO SIGNAL')+' | '+j.fps.toFixed(1)+' fps | age '+j.age_s.toFixed(1)+'s | viewers '+j.clients;}
  catch(e){$('st').textContent='connection lost';}},1000);
-$('v').onerror=function(){setTimeout(()=>{this.src='/stream?clean=1&t='+Date.now()},2000)};
+$('v').onerror=function(){setTimeout(()=>{this.src=SRC()+'&t='+Date.now()},2000)};
 // ---- data boxes: only changed boxes are downloaded
 const BOX={};let bver=0,lastFull=0;
 // "beside": boxes go in the empty space left/right of the picture (not covering it), at up to
@@ -170,6 +172,13 @@ Turn on <i>Require login</i> in the RadarLink window (Network tab) when testing 
 <div class="row"><label>Time zone</label>UTC + <input type="number" id="tz_offset_h" step="0.25" min="-12" max="14"> h
 label <input type="text" id="tz_label" style="width:70px"><button id="apply_tz">Apply</button>
 <span class="note">Sri Lanka = 5.5, SLST</span></div>
+<div class="row"><label>Live view picture</label>
+<label style="min-width:0"><input type="checkbox" id="png_on"> few-colour PNG</label>
+up to <select id="png_colours"><option>4</option><option>8</option><option>16</option><option>32</option><option>64</option></select> colours
+<button id="relearn">Re-learn colours</button></div>
+<div class="row"><label></label><span id="swatch"></span><span class="note" id="sizes"></span></div>
+<div class="note">Radar screens use few colours: PNG keeps them exact and is usually much smaller than JPEG.
+Only the web live view uses it; VLC, the virtual camera and OceanEye keep JPEG. Re-learn after changing the radar's colours or day/night mode.</div>
 <div class="row"><label>Presets</label><button data-p="10,80,1">LAN / fast</button>
 <button data-p="5,75,1">Normal</button><button data-p="1,50,0.6">VSAT / slow</button></div>
 
@@ -276,7 +285,14 @@ for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{const[f,q,s]
  $('fps').value=f;$('quality').value=q;$('scale').value=s;send(['fps','quality','scale']);};
 $('res').onchange=()=>{if($('res').value){const[w,h]=$('res').value.split('x');setv('width',w);setv('height',h);}};
 $('apply_cap').onclick=()=>send(CAP);$('apply_ser').onclick=()=>send(SER);$('apply_ovl').onclick=()=>send(OVL);
-$('apply_site').onclick=()=>send(SITE);$('apply_tz').onclick=()=>send(['tz_offset_h','tz_label']);
+$('apply_site').onclick=()=>send(SITE);
+$('png_on').onchange=()=>send(['png_on']);$('png_colours').onchange=()=>send(['png_colours']);
+$('relearn').onclick=async()=>{try{const r=await fetch(location.origin+'/api/palette/learn',{method:'POST',
+ headers:{'Content-Type':'application/json'},body:'{}'});if(!r.ok)throw new Error((await r.json()).error);
+ msg('Colours will be learned again from the next picture');}catch(e){msg('Error: '+e.message,true);}};
+function swatches(p){const d=$('swatch');d.replaceChildren();for(const c of p||[]){const x=document.createElement('span');
+ Object.assign(x.style,{display:'inline-block',width:'14px',height:'14px',background:c,border:'1px solid #555',marginRight:'2px'});
+ x.title=c;d.appendChild(x);}}$('apply_tz').onclick=()=>send(['tz_offset_h','tz_label']);
 {const LS=window.localStorage||{};$('p_oc').value=LS.rl_oc||'#000000';$('p_ov').checked=LS.rl_ov!=='0';
  $('p_bx').checked=LS.rl_bx!=='0';$('p_bp').value=LS.rl_bp||'side';
  $('p_oc').oninput=()=>LS.rl_oc=$('p_oc').value;$('p_ov').onchange=()=>LS.rl_ov=$('p_ov').checked?'1':'0';
@@ -326,7 +342,11 @@ ed.onpointerup=()=>{if(!drag||!drag.w||drag.w<4||drag.h<4){drag=null;return;}con
   DIRTY.add('boxes');BOXES.push({id:'b'+i,label:'',x:d.x,y:d.y,w:d.w,h:d.h,corner:'auto',zoom:1});listBoxes();msg('Data box added - press Save data boxes');}}
  drawEd();};
 async function load(){try{const r=await fetch(location.origin+'/api/settings');const j=await r.json();
- $('warn').style.display=j.auth?'none':'block';show(j.settings);const s=j.serial;
+ $('warn').style.display=j.auth?'none':'block';show(j.settings);swatches(j.settings.png_palette);
+ try{const st=await (await fetch(location.origin+'/status')).json();
+  $('sizes').textContent=' Frame size: JPEG '+st.jpeg_kb+' KB'+(st.png_kb!=null?' | PNG '+st.png_kb+' KB ('+
+   Math.round(100*st.png_kb/Math.max(st.jpeg_kb,0.1))+'% of JPEG)':'');}catch(e){}
+ const s=j.serial;
  $('ss').textContent=!s.available?'pyserial is not installed on the radar PC.':
   'Status: '+(s.enabled?(s.connected?'connected':'NOT connected'):'disabled')+' | '+s.sentences+' sentences ('+s.bad_checksum+
   ' bad checksum) | '+s.rate+'/s | last '+(s.age_s<0?'-':s.age_s+'s ago')+'\nTypes: '+(s.types.join(' ')||'-')+
