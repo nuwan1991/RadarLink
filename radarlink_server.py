@@ -28,7 +28,7 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
                      POST {action: add|move|edit|confirm|drop|silence, ...} - logged-in operators only
   /api/targets, /api/nmea, /nmea/raw   radar serial data (radarlink_serial.py)
 """
-import argparse, base64, datetime, json, os, socket, sys, threading, time
+import argparse, datetime, json, os, socket, ssl, sys, threading, time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -36,12 +36,14 @@ import cv2
 import numpy as np
 
 import radarlink_about as about
+import radarlink_accounts as racc
 import radarlink_control as rctl
 import radarlink_oceaneye as roe
 import radarlink_overlay as ov
 import radarlink_palette as rpal
 import radarlink_record as rrec
 import radarlink_serial as rser
+import radarlink_tls as rtls
 import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 import radarlink_web as web
@@ -296,6 +298,7 @@ DEFAULTS = {
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": None,
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "alarms_to_oceaneye": False, "tracks_path": None,
     "oe_on": True, "oe_keys": [], "site_id": None,
+    "users": [], "https_on": False, "cert_path": None, "key_path": None,
     # virtual camera (window only)
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     # remote control (window only, never changed from the web)
@@ -328,6 +331,17 @@ def init_args(a):
         a.tracks_path = os.path.join(HERE, "tracks.json")
     if not a.site_id:
         a.site_id = roe.new_site_id()
+    try:
+        a.users = racc.validate_users(a.users or [])
+    except ValueError as e:
+        print(f"[!] {e} - user list ignored, login is OFF")
+        a.users = []
+    if not a.users and getattr(a, "user", None):                 # --user/--password on the command line
+        a.users = [racc.make_user(a.user, a.password or "", "admin")]
+    if not a.cert_path:
+        a.cert_path = os.path.join(HERE, "certs", "radarlink.crt")
+    if not a.key_path:
+        a.key_path = os.path.join(HERE, "certs", "radarlink.key")
     try:
         a.oe_keys = roe.validate_keys(a.oe_keys or [])
     except ValueError as e:
@@ -442,24 +456,56 @@ def site_info(a, g, hub, stats):
 
 
 def make_handler(grabber, args, stats):
-    auth_token = None
-    if args.user:
-        auth_token = "Basic " + base64.b64encode(f"{args.user}:{args.password}".encode()).decode()
+    accounts = stats.setdefault("accounts", racc.Authenticator(lambda: args.users))
+    OPEN = {"name": "", "role": "admin", "open": True}       # login off: as before, anyone may do anything
+                                                             # except tracks and remote control
 
     class H(BaseHTTPRequestHandler):
         server_version = f"RadarLink/{about.VERSION}"
+        timeout = 60                                         # drop connections that stall (e.g. half-done HTTPS)
+        who = OPEN
+
+        def handle(self):
+            try:
+                super().handle()
+            except (ssl.SSLError, ConnectionError, TimeoutError, OSError):
+                pass                                         # e.g. plain http:// sent to the HTTPS port
 
         def log_message(self, fmt, *a):
             if args.verbose:
                 super().log_message(fmt, *a)
 
         def check_auth(self):
-            if auth_token and self.headers.get("Authorization") != auth_token:
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="RadarLink"')
-                self.end_headers()
+            self.who = OPEN
+            if not args.users:
+                return True
+            user, why = accounts.login(self.headers.get("Authorization"), self.client_address[0])
+            if user:
+                self.who = user
+                return True
+            if why == "locked":
+                self.send_json({"error": "Too many wrong passwords from this address - wait 5 minutes"}, 429)
                 return False
-            return True
+            body = b"Login needed"
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="RadarLink", charset="UTF-8"')
+            self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+            return False
+
+        def need(self, role, page=False):
+            """True if the signed-in user has this role; otherwise answers 403."""
+            if racc.allowed(self.who["role"], role):
+                return True
+            msg = f"Your account '{self.who['name']}' ({self.who['role']}) cannot do this - it needs the {role} role."
+            if page:
+                self.send_body(web.denied_page(msg), "text/html; charset=utf-8", 403)
+            else:
+                self.send_json({"error": msg}, 403)
+            return False
+
+        def operator(self):
+            return bool(args.users) and racc.allowed(self.who["role"], "operator")
 
         def end_headers(self):
             if getattr(self, "_cors", False):            # OceanEye may be a web page on another address
@@ -518,6 +564,8 @@ def make_handler(grabber, args, stats):
                 self.send_json({"error": str(e)}, 400); return
             if path == "/api/tracks":
                 self.post_tracks(data); return
+            if path in ("/api/settings", "/api/palette/learn") and not self.need("admin"):
+                return
             if path == "/api/palette/learn":
                 args.png_palette = []                        # learned again from the next frame
                 stats["version"] = stats.get("version", 0) + 1
@@ -535,10 +583,12 @@ def make_handler(grabber, args, stats):
             trk = grabber.tracker
             if not trk:
                 self.send_json({"error": "Tracking is not available"}, 404); return
-            if not auth_token:
+            if not args.users:
                 self.send_json({"error": "Only logged-in operators can change tracks - turn on "
                                          "'Require login' in the RadarLink window"}, 403); return
-            who = f"{args.user}@{self.client_address[0]}"
+            if not self.need("operator"):
+                return
+            who = f"{self.who['name']}@{self.client_address[0].removeprefix('::ffff:')}"
             act = data.get("action")
             try:
                 num = lambda k: float(data[k])
@@ -565,25 +615,27 @@ def make_handler(grabber, args, stats):
 
         def post_control(self, data):
             ctl = stats.get("control")
-            if not auth_token:
+            if not args.users:
                 self.send_json({"error": "Remote control needs the login to be turned on at the radar PC"}, 403); return
+            if not self.need("operator"):
+                return
             if not ctl or not ctl.is_open:
                 self.send_json({"error": "Control port is not open on the radar PC"}, 409); return
             if not args.control_password:
                 self.send_json({"error": "No control password is set on the radar PC"}, 403); return
             client = self.client_address[0]
             if not rctl.check_password(data.get("password", ""), args.control_password):
-                ctl.refused(client, args.user, data.get("command", ""), "wrong control password")
+                ctl.refused(client, self.who['name'], data.get("command", ""), "wrong control password")
                 time.sleep(1)                                   # slow down guessing
                 self.send_json({"error": "Wrong control password"}, 403); return
             try:
                 payload = ctl.send_remote(str(data.get("command", "")), args.control_commands,
-                                          client, args.user, args.control_idle_min)
+                                          client, self.who['name'], args.control_idle_min)
             except PermissionError as e:
-                ctl.refused(client, args.user, data.get("command", ""), str(e))
+                ctl.refused(client, self.who['name'], data.get("command", ""), str(e))
                 self.send_json({"error": str(e)}, 403); return
             except ValueError as e:
-                ctl.refused(client, args.user, data.get("command", ""), str(e))
+                ctl.refused(client, self.who['name'], data.get("command", ""), str(e))
                 self.send_json({"error": str(e)}, 400); return
             except RuntimeError as e:
                 self.send_json({"error": str(e)}, 502); return
@@ -601,28 +653,38 @@ def make_handler(grabber, args, stats):
             if path == "/":
                 self.send_body(web.viewer(), "text/html; charset=utf-8")
             elif path == "/settings":
-                self.send_body(web.settings(), "text/html; charset=utf-8")
+                if self.need("admin", page=True):
+                    self.send_body(web.settings(), "text/html; charset=utf-8")
             elif path == "/about":
                 self.send_body(web.about_page(), "text/html; charset=utf-8")
             elif path == "/about/photo.png":
                 self.send_body(about.photo_png(), "image/png", cache="max-age=3600")
             elif path == "/control":
-                self.send_body(web.control(), "text/html; charset=utf-8")
+                if self.need("operator", page=True):
+                    self.send_body(web.control(), "text/html; charset=utf-8")
+            elif path == "/api/me":
+                self.send_json({"login": bool(args.users), "name": self.who["name"], "role": self.who["role"],
+                                "https": bool(getattr(self.server, "https", False)),
+                                "roles": list(racc.ROLES)})
             elif path == "/playback":
                 self.send_body(web.playback(), "text/html; charset=utf-8")
             elif path.startswith("/api/rec/") or path.startswith("/rec/"):
                 self.recording(path, q)
             elif path == "/api/control":
                 ctl = stats.get("control")
-                if not auth_token:
+                if not args.users:
                     self.send_json({"error": "Remote control needs the login to be turned on at the radar PC"}, 403); return
+                if not self.need("operator"):
+                    return
                 st = ctl.status(args.control_idle_min) if ctl else {"open": False, "remote_enabled": False,
                                                                      "rx": [], "log": [], "error": ""}
                 st["commands"] = [c["name"] for c in args.control_commands]
                 self.send_json(st)
             elif path == "/api/settings":
+                if not self.need("admin"):
+                    return
                 raw = grabber.raw
-                self.send_json({"settings": current_settings(args), "auth": bool(auth_token),
+                self.send_json({"settings": current_settings(args), "auth": bool(args.users),
                                 "raw_size": [raw.shape[1], raw.shape[0]] if raw is not None else None,
                                 "serial": hub.status() if hub else {"available": False}})
             elif path == "/api/site":
@@ -637,7 +699,7 @@ def make_handler(grabber, args, stats):
                 tracks, alarms = trk.snapshot(geom if w else None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
                                 "png": bool(args.png_on), "tracks": tracks, "alarms": alarms,
-                                "operator": bool(auth_token),
+                                "operator": self.operator(), "user": self.who["name"],
                                 "points": ov.project(targets, own, geom, args) if w else [],
                                 "targets": targets, "own": own,
                                 "serial": hub.status() if hub else {"enabled": False}})
@@ -930,8 +992,22 @@ def control_cfg(a):
     return {k: getattr(a, k) for k in CONTROL_KEYS}
 
 
+def https_context(a):
+    """SSL context for HTTPS (making a self-signed certificate the first time), or None if HTTPS is off."""
+    if not a.https_on:
+        return None
+    try:
+        if not (os.path.exists(a.cert_path) and os.path.exists(a.key_path)):
+            rtls.make_self_signed(a.cert_path, a.key_path, ips=rtls.local_addresses())
+            print(f"[+] Made a self-signed certificate: {a.cert_path}")
+        return rtls.server_context(a.cert_path, a.key_path)
+    except (OSError, ssl.SSLError, RuntimeError) as e:
+        raise ValueError(f"HTTPS could not start: {e}")
+
+
 def _setup(a):
     init_args(a)
+    ctx = https_context(a)                                # before anything starts, so a failure leaves nothing running
     g = Grabber(a)
     hub = rser.SerialHub(a.serial_port, a.serial_baud, a.nmea_port, enabled=a.serial_on).start()
     g.hub = hub
@@ -946,6 +1022,11 @@ def _setup(a):
              "tracker": trk, "started": time.time(), "oe_usage": roe.Usage()}
     srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
     srv.daemon_threads = True
+    srv.https = bool(ctx)
+    if ctx:
+        # the handshake happens in each connection's own thread, so a slow client cannot hold up others
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+        stats["cert"] = rtls.cert_info(a.cert_path)
     srv.radar_hub, srv.radar_control, srv.radar_vcam, srv.radar_recorder = hub, ctl, cam, rec
     srv.radar_tracker = trk
     g.start()
@@ -1001,6 +1082,10 @@ def main():
     p.add_argument("--rec-dir", "--save-dir", dest="rec_dir", help="recording folder (default: recordings)")
     p.add_argument("--rec-interval", type=int, choices=rrec.INTERVALS, help="seconds between recorded pictures")
     p.add_argument("--no-record", dest="rec_on", action="store_false", default=None, help="do not record")
+    p.add_argument("--https", dest="https_on", action="store_true", default=None,
+                   help="encrypt with HTTPS (a self-signed certificate is made if --cert is not given)")
+    p.add_argument("--cert", dest="cert_path", help="certificate file (PEM)")
+    p.add_argument("--key", dest="key_path", help="private key file (PEM)")
     p.add_argument("--serial", dest="serial_port", metavar="PORT",
                    help="radar NMEA serial port, e.g. COM3 (or a pyserial URL)")
     p.add_argument("--baud", dest="serial_baud", type=int, default=38400,
@@ -1018,8 +1103,11 @@ def main():
 
     g, srv, stats = _setup(a)
     where = "all IPv4 + IPv6 addresses" if srv.address_family == socket.AF_INET6 and a.host in ("", "0.0.0.0", "::") else a.host
-    print(f"[+] Serving on port {a.port} ({where})  (viewer: /, settings: /settings, about: /about)")
-    if not a.user:
+    print(f"[+] Serving {'HTTPS' if srv.https else 'HTTP'} on port {a.port} ({where})  "
+          f"(viewer: /, settings: /settings, about: /about)")
+    if srv.https:
+        print(f"[+] Certificate fingerprint (SHA-256): {stats['cert']['fingerprint']}")
+    if not a.users:
         print("[!] Login is OFF - anyone who can reach this port can view and change settings")
     try:
         srv.serve_forever()

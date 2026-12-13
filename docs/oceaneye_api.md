@@ -12,6 +12,18 @@ Every RadarLink site offers the same fixed interface. OceanEye connects to each 
 - Positions on the picture are in pixels of the picture **as sent** (capture area applied).
   `geometry` says how pixels map to range and bearing.
 
+## HTTPS
+
+A site can have HTTPS turned on (RadarLink window, Network tab). The base address is then
+`https://<site address>:<port>/oe/v1/`, using the same port.
+
+The site makes its own self-signed certificate, so normal certificate checks fail. OceanEye should do
+one of these:
+- trust that site's certificate file, `certs/radarlink.crt` on the radar PC, or
+- compare the certificate's SHA-256 fingerprint with the one shown in the window ("Copy fingerprint").
+
+Don't turn checking off. The fingerprint changes only when someone presses "New certificate" at the site.
+
 ## Access key
 
 Each OceanEye installation gets its own key. Create keys in the RadarLink window (OceanEye tab → New key…).

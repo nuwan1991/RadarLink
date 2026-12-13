@@ -11,8 +11,16 @@ E = html.escape
 _FOOT = (f'<div class="foot">{E(about.CREDIT)} &middot; v{E(about.VERSION)} &middot; '
          f'{E(about.COPYRIGHT)}</div>')
 _NAV = ('<a href="/">live view</a> &middot; <a href="/playback">playback</a> &middot; '
-        '<a href="/settings">settings</a> &middot; '
-        '<a href="/control">control</a> &middot; <a href="/about">about &amp; help</a>')
+        '<span class="rl-admin"><a href="/settings">settings</a> &middot; </span>'
+        '<span class="rl-oper"><a href="/control">control</a> &middot; </span><a href="/about">about &amp; help</a>'
+        '<span class="rl-me"></span>')
+# every page: show who is signed in, and hide links the account cannot use
+_ME_JS = """fetch(location.origin+'/api/me').then(r=>r.json()).then(j=>{const R=j.roles.indexOf(j.role);
+document.querySelectorAll('.rl-me').forEach(e=>e.textContent=(j.login?' \u00b7 signed in as '+j.name+' ('+j.role+')':
+ ' \u00b7 login off')+(j.https?' \u00b7 \U0001F512 encrypted':''));
+document.querySelectorAll('.rl-admin').forEach(e=>{if(R<2)e.style.display='none';});
+document.querySelectorAll('.rl-oper').forEach(e=>{if(j.login&&R<1)e.style.display='none';});}).catch(()=>{});
+"""
 
 
 def _page(title, css, body, script="", foot=_FOOT):
@@ -20,7 +28,7 @@ def _page(title, css, body, script="", foot=_FOOT):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{E(title)}</title><style>
 .foot{{font-size:11px;color:#6a6;padding:8px 4px;text-align:center}}
-{css}</style></head><body>{body}{foot}<script>{script}</script></body></html>"""
+{css}</style></head><body>{body}{foot}<script>{_ME_JS}{script}</script></body></html>"""
 
 
 # ------------------------------------------------------------------ live view
@@ -519,6 +527,12 @@ h2{font-size:15px;color:#8d8;margin:18px 0 6px;border-bottom:1px solid #244}
 .card{display:flex;gap:16px;align-items:center;background:#101a12;border:1px solid #244;border-radius:6px;padding:12px;flex-wrap:wrap}
 .card img{width:140px;height:140px;border-radius:6px;object-fit:cover;background:#333}
 .card table td{padding:2px 8px 2px 0;vertical-align:top}.k{color:#8a8}.note{color:#8a8;font-size:13px}"""
+
+
+def denied_page(msg):
+    return _page("RadarLink - not allowed", "body{font-family:Segoe UI,Arial,sans-serif;background:#0b1622;color:#cde;padding:30px}"
+                 "a{color:#7cf}", f"<h2>Not allowed</h2><p>{E(msg)}</p><p>Ask the RadarLink administrator "
+                 f"(at the radar PC) if you need it.</p><p>{_NAV}</p>")
 
 
 def about_page():

@@ -13,8 +13,10 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 import cv2
 import radarlink_about as about
 import radarlink_control as rctl
+import radarlink_accounts as racc
 import radarlink_oceaneye as roe
 import radarlink_overlay as ov
+import radarlink_tls as rtls
 import radarlink_record as rrec
 import radarlink_server as rs
 import radarlink_serial as rser
@@ -31,7 +33,7 @@ DEFAULTS = {
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0, "png_on": False, "png_colours": 16,
     "area_mode": "full", "crop_x": 0, "crop_y": 0, "crop_w": 1024, "crop_h": 1024,
     "circle_cx": 640, "circle_cy": 512, "circle_r": 500, "box_threshold": 3.0,
-    "host": "0.0.0.0", "port": 8080, "auth": True, "user": "radar", "password": "changeme",
+    "host": "0.0.0.0", "port": 8080, "auth": True, "https_on": False,
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": os.path.join(HERE, "recordings"),
     "autostart": False, "verbose": False,
     "serial_on": False, "serial_port": "", "serial_baud": 38400, "nmea_port": 10110,
@@ -44,7 +46,7 @@ DEFAULTS = {
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
     "control_line_ending": "CRLF", "control_password": "", "control_idle_min": 30.0,
 }
-LISTS = {"boxes": [], "control_commands": [], "png_palette": [], "oe_keys": []}          # list settings (not shown as single fields)
+LISTS = {"boxes": [], "control_commands": [], "png_palette": [], "oe_keys": [], "users": []}          # list settings (not shown as single fields)
 RESOLUTIONS = ["640x480", "800x600", "1024x768", "1280x720", "1280x1024",
                "1366x768", "1600x1200", "1920x1080"]
 AREA_KEYS = ("area_mode", "crop_x", "crop_y", "crop_w", "crop_h", "circle_cx", "circle_cy", "circle_r",
@@ -155,6 +157,12 @@ class App(tk.Tk):
         cfg = dict(DEFAULTS)
         cfg.update(LISTS)
         cfg.update(self.load_cfg())
+        if not cfg.get("users") and cfg.get("user"):          # settings from v1: one user, plain password
+            pw = cfg.get("password") or racc.DEFAULT_PASSWORD
+            try:
+                cfg["users"] = [racc.make_user(cfg["user"], pw, "admin", default=pw == racc.DEFAULT_PASSWORD)]
+            except ValueError:
+                cfg["users"] = []
         self.lists = {k: list(cfg.get(k) or []) for k in LISTS}
         self.panel_open = bool(cfg.get("panel_open", True))
         self.site_id = cfg.get("site_id") or roe.new_site_id()      # fixed identity of this site for OceanEye
@@ -219,6 +227,7 @@ class App(tk.Tk):
         full = self.load_cfg()                 # keep anything this window does not show
         full.update(cfg)
         full["crop_on"] = cfg["area_mode"] == "box"
+        full.pop("user", None); full.pop("password", None)      # v1 plain password - now only hashes are kept
         tmp = CONFIG + ".tmp"
         with open(tmp, "w") as f:
             json.dump(full, f, indent=2)
@@ -235,7 +244,8 @@ class App(tk.Tk):
         a.oe_keys = list(c["oe_keys"])
         a.site_id = self.site_id
         a.config_path = CONFIG
-        a.user = c["user"] if c["auth"] and c["user"] else None
+        a.users = list(c["users"]) if c["auth"] else []
+        a.user = None
         return a
 
     # ---------- UI helpers ----------
@@ -683,15 +693,163 @@ class App(tk.Tk):
                      values=["0.0.0.0"] + local_ips() + public_ipv6()).grid(row=r, column=1, sticky="w"); r += 1
         self.note(t, r, "0.0.0.0 = all addresses, IPv4 + IPv6"); r += 1
         self.row_entry(t, r, "Port", "port", cfg, 8); r += 1
-        self.check(t, r, "Require login", "auth", cfg); r += 1
-        self.row_entry(t, r, "User", "user", cfg, 16); r += 1
-        self.row_entry(t, r, "Password", "password", cfg, 16, show="•"); r += 1
+        self.check(t, r, "Require login (users below)", "auth", cfg); r += 1
+        self.tv_users = ttk.Treeview(t, columns=("role",), height=4, selectmode="browse")
+        self.tv_users.heading("#0", text="User"); self.tv_users.column("#0", width=150, stretch=False)
+        self.tv_users.heading("role", text="Role"); self.tv_users.column("role", width=150, stretch=False)
+        self.tv_users.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        bf = ttk.Frame(t); bf.grid(row=r, column=0, columnspan=3, sticky="w", pady=2); r += 1
+        ttk.Button(bf, text="Add user…", command=self.user_add).pack(side="left")
+        ttk.Button(bf, text="Password…", command=self.user_password).pack(side="left", padx=3)
+        ttk.Button(bf, text="Role…", command=self.user_role).pack(side="left")
+        ttk.Button(bf, text="Delete", command=self.user_delete).pack(side="left", padx=3)
+        self.lbl_users = ttk.Label(t, text="", foreground="#a33", wraplength=320, justify="left")
+        self.lbl_users.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        self.note(t, r, "viewer: watch, playback, export · operator: + tracks, alarms, remote control · "
+                        "admin: + web settings. This window can always do everything."); r += 1
+        self.check(t, r, "Use HTTPS (encrypted; press Apply)", "https_on", cfg); r += 1
+        cf = ttk.Frame(t); cf.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        ttk.Button(cf, text="New certificate", command=self.cert_new).pack(side="left")
+        ttk.Button(cf, text="Copy fingerprint", command=lambda: self.copy(self.cert_fp)).pack(side="left", padx=3)
+        self.lbl_cert = ttk.Label(t, text="", foreground="#555", wraplength=320, justify="left")
+        self.lbl_cert.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         ttk.Label(t, text="Remote viewers open:", foreground="#555").grid(row=r, column=0, columnspan=2, sticky="w", pady=(10, 0)); r += 1
         self.txt_urls = tk.Text(t, height=7, width=46, relief="flat", bg=self.cget("bg"))
         self.txt_urls.grid(row=r, column=0, columnspan=2, sticky="w"); r += 1
-        for k in ("host", "port"):
+        for k in ("host", "port", "https_on"):
             self.v[k].trace_add("write", lambda *_: self.show_urls())
-        self.show_urls()
+        self.v["auth"].trace_add("write", lambda *_: self.show_users())
+        self.show_urls(); self.show_users(); self.show_cert()
+
+    # users and roles (web logins)
+    def user_dialog(self, title, name=None, role=None, ask_pw=True):
+        d = tk.Toplevel(self); d.title(title); d.transient(self); d.resizable(False, False)
+        f = ttk.Frame(d, padding=10); f.pack()
+        vn, vp, vq, vr = tk.StringVar(value=name or ""), tk.StringVar(), tk.StringVar(), tk.StringVar(value=role or "viewer")
+        r = 0
+        ttk.Label(f, text="User name").grid(row=r, column=0, sticky="w")
+        en = ttk.Entry(f, textvariable=vn, width=22, state="normal" if name is None else "disabled")
+        en.grid(row=r, column=1, pady=2); r += 1
+        if ask_pw:
+            ttk.Label(f, text="Password").grid(row=r, column=0, sticky="w")
+            ep = ttk.Entry(f, textvariable=vp, width=22, show="•"); ep.grid(row=r, column=1, pady=2); r += 1
+            ttk.Label(f, text="Again").grid(row=r, column=0, sticky="w")
+            ttk.Entry(f, textvariable=vq, width=22, show="•").grid(row=r, column=1, pady=2); r += 1
+        if role is not None or name is None:
+            ttk.Label(f, text="Role").grid(row=r, column=0, sticky="w")
+            ttk.Combobox(f, textvariable=vr, values=racc.ROLES, state="readonly", width=19).grid(row=r, column=1, pady=2); r += 1
+        out = {}
+
+        def ok():
+            try:
+                n = racc.check_name(vn.get())
+                if ask_pw:
+                    if vp.get() != vq.get():
+                        raise ValueError("The two passwords are different")
+                    racc.check_password(vp.get())
+                out.update(name=n, password=vp.get(), role=vr.get())
+                d.destroy()
+            except ValueError as e:
+                messagebox.showerror(APP, str(e), parent=d)
+        bf = ttk.Frame(f); bf.grid(row=r, column=0, columnspan=2, pady=(8, 0), sticky="e")
+        ttk.Button(bf, text="OK", command=ok).pack(side="left", padx=3)
+        ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="left")
+        d.bind("<Return>", lambda e: ok())
+        (en if name is None else (ep if ask_pw else d)).focus_set()
+        d.grab_set(); self.wait_window(d)
+        return out or None
+
+    def user_selected(self):
+        sel = self.tv_users.selection()
+        if not sel:
+            messagebox.showinfo(APP, "Select a user in the list first."); return None
+        return next((u for u in self.lists["users"] if u["name"] == sel[0]), None)
+
+    def users_changed(self, msg):
+        if self.g and self.v["auth"].get():
+            self.g.a.users = list(self.lists["users"])       # takes effect at once, no restart
+        self.save_cfg(quiet=True)
+        self.show_users(); self.set_status(msg)
+
+    def user_add(self):
+        if len(self.lists["users"]) >= racc.MAX_USERS:
+            messagebox.showerror(APP, f"At most {racc.MAX_USERS} users"); return
+        r = self.user_dialog("Add user")
+        if not r:
+            return
+        if any(u["name"].lower() == r["name"].lower() for u in self.lists["users"]):
+            messagebox.showerror(APP, f"There is already a user '{r['name']}'"); return
+        self.lists["users"].append(racc.make_user(r["name"], r["password"], r["role"]))
+        self.users_changed(f"User '{r['name']}' added ({r['role']})")
+
+    def user_password(self):
+        u = self.user_selected()
+        r = u and self.user_dialog(f"New password for {u['name']}", name=u["name"])
+        if r:
+            racc.set_password(u, r["password"])
+            self.users_changed(f"Password of '{u['name']}' changed")
+
+    def user_role(self):
+        u = self.user_selected()
+        r = u and self.user_dialog(f"Role of {u['name']}", name=u["name"], role=u["role"], ask_pw=False)
+        if r:
+            u["role"] = r["role"]
+            self.users_changed(f"'{u['name']}' is now {u['role']}")
+
+    def user_delete(self):
+        u = self.user_selected()
+        if u and messagebox.askyesno(APP, f"Delete user '{u['name']}'?"):
+            self.lists["users"] = [x for x in self.lists["users"] if x is not u]
+            self.users_changed(f"User '{u['name']}' deleted")
+
+    def show_users(self):
+        sel = self.tv_users.selection()
+        self.tv_users.delete(*self.tv_users.get_children())
+        for u in self.lists["users"]:
+            self.tv_users.insert("", "end", iid=u["name"], text=u["name"],
+                                 values=(u["role"] + ("  (default password!)" if u.get("default") else ""),))
+        if sel and self.tv_users.exists(sel[0]):
+            self.tv_users.selection_set(sel[0])
+        warn = []
+        if not self.v["auth"].get():
+            warn.append("Login is OFF - anyone who can reach this PC can watch and change settings.")
+        elif not self.lists["users"]:
+            warn.append("Login is on but there are no users - add one, otherwise login stays OFF.")
+        weak = [u["name"] for u in self.lists["users"] if u.get("default")]
+        if weak:
+            warn.append(f"Change the default password of: {', '.join(weak)}")
+        self.lbl_users.config(text="\n".join(warn))
+
+    def scheme(self):
+        return "https" if self.v["https_on"].get() else "http"
+
+    def cert_paths(self):
+        a = self.g.a if self.g else None
+        d = os.path.join(HERE, "certs")
+        return (getattr(a, "cert_path", None) or os.path.join(d, "radarlink.crt"),
+                getattr(a, "key_path", None) or os.path.join(d, "radarlink.key"))
+
+    def show_cert(self):
+        info = rtls.cert_info(self.cert_paths()[0])
+        self.cert_fp = info["fingerprint"] if info else ""
+        if not info:
+            txt = "No certificate yet - one is made when HTTPS starts."
+        else:
+            txt = (f"Certificate valid to {info['expires']} for {', '.join(info['names'][:6])}"
+                   f"{' …' if len(info['names']) > 6 else ''}\nFingerprint {info['fingerprint'][:23]}…")
+        self.lbl_cert.config(text=txt)
+
+    def cert_new(self):
+        if not messagebox.askyesno(APP, "Make a new self-signed certificate for this PC's current names and "
+                                        "addresses? Browsers will warn once more, and OceanEye must be given "
+                                        "the new fingerprint. It is used after Apply (restart)."):
+            return
+        cert, key = self.cert_paths()
+        try:
+            rtls.make_self_signed(cert, key, ips=rtls.local_addresses())
+        except (OSError, RuntimeError) as e:
+            messagebox.showerror(APP, str(e)); return
+        self.show_cert(); self.set_status("New certificate made - press Apply (restart) to use it")
 
     # --- Archive / system tab
     def build_system(self, nb, cfg):
@@ -843,7 +1001,7 @@ class App(tk.Tk):
         if sel and self.tv_keys.exists(sel[0]):
             self.tv_keys.selection_set(sel[0])
         port = self.v["port"].get() if "port" in self.v else "8080"
-        txt = f"OceanEye connects to http://<this PC>:{port}{roe.PREFIX}/info"
+        txt = f"OceanEye connects to {self.scheme()}://<this PC>:{port}{roe.PREFIX}/info"
         if not self.lists["oe_keys"]:
             txt += "\nNo keys yet - OceanEye cannot connect until you make one."
         if usage and usage.refused:
@@ -1164,7 +1322,8 @@ class App(tk.Tk):
         host = self.v["host"].get()
         port = self.v["port"].get()
         hosts = local_ips() + public_ipv6() if host in ("0.0.0.0", "::", "") else [host.strip("[]")]
-        return [f"http://[{h}]:{port}/" if ":" in h else f"http://{h}:{port}/" for h in hosts]
+        sc = self.scheme()
+        return [f"{sc}://[{h}]:{port}/" if ":" in h else f"{sc}://{h}:{port}/" for h in hosts]
 
     def show_urls(self):
         self.txt_urls.config(state="normal"); self.txt_urls.delete("1.0", "end")
@@ -1176,7 +1335,7 @@ class App(tk.Tk):
         if not self.g and path != "/":
             messagebox.showinfo(APP, "Start streaming first - the web pages are served by the running server.")
             return
-        webbrowser.open(f"http://127.0.0.1:{self.v['port'].get()}{path}")
+        webbrowser.open(f"{self.scheme()}://127.0.0.1:{self.v['port'].get()}{path}")
 
     def snapshot(self):
         g = self.g
@@ -1279,7 +1438,7 @@ class App(tk.Tk):
             problems = []
             if not ctl or not ctl.is_open:
                 problems.append("the control port is not open (streaming must be running)")
-            if not (self.v["auth"].get() and self.g and self.g.a.user):
+            if not (self.v["auth"].get() and self.g and self.g.a.users):
                 problems.append("login is off (Network tab, then Apply)")
             if not self.v["control_password"].get():
                 problems.append("no control password is set")
