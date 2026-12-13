@@ -8,3 +8,5 @@ control_log.csv
 *.json.tmp
 build/
 portable/
+recordings/
+tracks.json

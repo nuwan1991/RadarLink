@@ -9,7 +9,12 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
   /stream            MJPEG live stream (browser, VLC, OpenCV); ?clean=1 = no timestamp/overlay burn-in
                      every part carries X-Timestamp (unix) and X-Capture-UTC headers
   /stream?fmt=png    few-colour PNG stream (web live view; see radarlink_palette.py)
-  /snapshot          latest JPEG (?raw=1 = full capture picture, for the area editor; ?fmt=png)
+  /snapshot          latest picture with the credit strip (?clean=1, ?fmt=png;
+                     ?raw=1 = full capture picture without credit, for the area editor)
+  /playback          recording playback page      /api/rec/status, /api/rec/days, /api/rec/list?day=
+  /api/rec/meta?t=   targets etc. stored with a recorded picture
+  /rec/frame?t=      recorded picture (&credit=1 = with credit strip, as a download)
+  /rec/export?from=&to=&fmt=mp4|gif&fps=   clip of recorded pictures with the credit strip
   /status            JSON status
   /settings          web settings page          /api/settings (GET / POST JSON)
   /about             about & help page          /about/photo.png
@@ -17,6 +22,10 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
   /api/site          site + picture geometry for OceanEye (JSON)
   /api/overlay       targets projected onto the picture + geometry (JSON)
   /api/boxes, /box/<id>.png   data boxes, re-sent only when they change
+  /oe/v1/...         OceanEye interface (versioned; access key required) - see radarlink_oceaneye.py
+                     and docs/oceaneye_api.md
+  /api/tracks        manual tracks (GET; alarms only if sending them to OceanEye is on)
+                     POST {action: add|move|edit|confirm|drop|silence, ...} - logged-in operators only
   /api/targets, /api/nmea, /nmea/raw   radar serial data (radarlink_serial.py)
 """
 import argparse, base64, datetime, json, os, socket, sys, threading, time
@@ -24,12 +33,16 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
+import numpy as np
 
 import radarlink_about as about
 import radarlink_control as rctl
+import radarlink_oceaneye as roe
 import radarlink_overlay as ov
 import radarlink_palette as rpal
+import radarlink_record as rrec
 import radarlink_serial as rser
+import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 import radarlink_web as web
 
@@ -70,6 +83,7 @@ class Grabber(threading.Thread):
         self.resolution = (0, 0)
         self.boxes = ov.BoxWatcher()
         self.hub = None            # SerialHub, for overlay burn-in and RSD
+        self.tracker = None        # manual tracks (radarlink_tracks.Tracker)
         self.stop_event = threading.Event()
         self.reopen_event = threading.Event()   # set to re-open the device with new settings
 
@@ -122,7 +136,16 @@ class Grabber(threading.Thread):
             if a.burn_overlay and self.hub:
                 targets, own = self.hub.state.snapshot_targets()
                 ov.draw_overlay(burned, targets, own, self.geometry(), a)
+            if a.burn_overlay and self.tracker:
+                rtrk.draw_tracks(burned, self.track_list())
         return out, burned
+
+    def track_list(self):
+        """Manual tracks with bearing, distance, course, speed, CPA and position."""
+        if not self.tracker:
+            return []
+        own = self.hub.state.snapshot_targets()[1] if self.hub else {}
+        return self.tracker.snapshot(own=own, site=(self.a.site_lat, self.a.site_lon))[0]
 
     def palette(self, frame):
         """Palette for the PNG picture; learned from the picture when empty (first use / re-learn)."""
@@ -140,7 +163,6 @@ class Grabber(threading.Thread):
 
     def run(self):
         interval = 1.0 / self.a.fps
-        last_save = 0.0
         while not self.stop_event.is_set():
             self.reopen_event.clear()
             cap = self.open()
@@ -203,20 +225,10 @@ class Grabber(threading.Thread):
                     self.last_frame_time = now
                     t_prev = now
                     self.cond.notify_all()
-                if self.a.save_dir and now - last_save >= self.a.save_every:
-                    last_save = now
-                    self.save(data)
             cap.release()
             self.connected = False
             if not self.reopen_event.is_set():
                 self.stop_event.wait(1)
-
-    def save(self, data):
-        d = datetime.datetime.now(datetime.timezone.utc)
-        folder = os.path.join(self.a.save_dir, d.strftime("%Y-%m-%d"))
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, d.strftime("radar_%H%M%S.jpg")), "wb") as f:
-            f.write(data)
 
     def wait_frame(self, last_id, timeout=5.0, clean=False, png=False):
         """Latest picture: PNG if asked and available (else the clean JPEG), clean or burned JPEG."""
@@ -262,6 +274,10 @@ SPEC = {
     "burn_overlay": (bool, None, None, "live"), "burn_boxes": (bool, None, None, "live"),
     "png_on": (bool, None, None, "live"), "png_colours": (int, 2, 64, "live"),
     "png_palette": (list, rpal.validate_palette, None, "live"),
+    "rec_on": (bool, None, None, "live"), "rec_interval": (int, 10, 60, "live"),
+    "rec_max_gb": (float, 0.5, 2000, "live"),
+    "trk_min_sat": (int, 0, 255, "live"), "trk_min_val": (int, 0, 255, "live"),
+    "trk_max_kn": (float, 5, 200, "live"), "alarms_to_oceaneye": (bool, None, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
     "serial_on": (bool, None, None, "serial"), "serial_port": (str, None, None, "serial"),
@@ -277,6 +293,9 @@ DEFAULTS = {
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
     "tz_offset_h": 5.5, "tz_label": "SLST",
+    "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": None,
+    "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "alarms_to_oceaneye": False, "tracks_path": None,
+    "oe_on": True, "oe_keys": [], "site_id": None,
     # virtual camera (window only)
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     # remote control (window only, never changed from the web)
@@ -303,6 +322,17 @@ def init_args(a):
     if not hasattr(a, "serial_on"):
         a.serial_on = bool(a.serial_port)
     a.boxes = ov.validate_boxes(a.boxes or [])
+    if not a.rec_dir:
+        a.rec_dir = os.path.join(HERE, "recordings")
+    if not a.tracks_path:
+        a.tracks_path = os.path.join(HERE, "tracks.json")
+    if not a.site_id:
+        a.site_id = roe.new_site_id()
+    try:
+        a.oe_keys = roe.validate_keys(a.oe_keys or [])
+    except ValueError as e:
+        print(f"[!] {e} - OceanEye keys ignored")
+        a.oe_keys = []
     return a
 
 
@@ -320,7 +350,10 @@ def current_settings(a):
             "tcpa_min": a.tcpa_min, "labels": bool(a.labels),
             "burn_overlay": bool(a.burn_overlay), "burn_boxes": bool(a.burn_boxes),
             "png_on": bool(a.png_on), "png_colours": a.png_colours, "png_palette": a.png_palette,
-            "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon,
+            "rec_on": bool(a.rec_on), "rec_interval": a.rec_interval, "rec_max_gb": a.rec_max_gb,
+            "trk_min_sat": a.trk_min_sat, "trk_min_val": a.trk_min_val, "trk_max_kn": a.trk_max_kn,
+            "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
+            "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
             "serial_baud": a.serial_baud}
 
@@ -365,6 +398,8 @@ def apply_settings(a, grabber, hub, stats, updates):
                 raise ValueError(f"'{k}' must be one of {', '.join(lo)}")
         elif typ in (int, float) and not lo <= v <= hi:
             raise ValueError(f"'{k}' must be between {lo} and {hi}")
+        if k == "rec_interval" and v not in rrec.INTERVALS:
+            raise ValueError("'rec_interval' must be 10, 30 or 60 seconds")
         clean[k] = v
     picture_keys = ("png_colours", "device", "width", "height", "area_mode")
     if "png_palette" not in clean and any(k in clean and clean[k] != getattr(a, k) for k in picture_keys):
@@ -398,7 +433,12 @@ def site_info(a, g, hub, stats):
                       "utc": utc_iso(g.last_frame_time) if g.last_frame_time else None},
             "area_mode": a.area_mode, "outside": "black = no data",
             "geometry": g.geometry() if w else None,
-            "serial": hub.status() if hub else {"enabled": False}}
+            "serial": hub.status() if hub else {"enabled": False},
+            "tracks": "/api/tracks", "oceaneye_api": roe.PREFIX + "/info", "site_id": a.site_id,
+            "recording": dict(stats["recorder"].status(), api={
+                "days": "/api/rec/days", "list": "/api/rec/list?day=YYYY-MM-DD", "meta": "/api/rec/meta?t=",
+                "frame": "/rec/frame?t=", "export": "/rec/export?from=&to=&fmt=mp4|gif&fps="})
+            if stats.get("recorder") else None}
 
 
 def make_handler(grabber, args, stats):
@@ -420,6 +460,23 @@ def make_handler(grabber, args, stats):
                 self.end_headers()
                 return False
             return True
+
+        def end_headers(self):
+            if getattr(self, "_cors", False):            # OceanEye may be a web page on another address
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "X-Timestamp, X-Capture-UTC")
+            super().end_headers()
+
+        def do_OPTIONS(self):
+            if urllib.parse.urlsplit(self.path).path.startswith("/oe/"):
+                self._cors = True
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "X-RadarLink-Key, Authorization")
+                self.send_header("Access-Control-Max-Age", "600")
+                self.end_headers()
+            else:
+                self.send_error(405)
 
         def send_body(self, body, ctype, code=200, cache="no-cache"):
             if isinstance(body, str):
@@ -451,7 +508,7 @@ def make_handler(grabber, args, stats):
             if not self.check_auth():
                 return
             path = urllib.parse.urlsplit(self.path).path
-            if path not in ("/api/settings", "/api/control", "/api/palette/learn"):
+            if path not in ("/api/settings", "/api/control", "/api/palette/learn", "/api/tracks"):
                 self.send_error(404); return
             try:
                 data = self.read_json()
@@ -459,6 +516,8 @@ def make_handler(grabber, args, stats):
                 self.send_json({"error": str(e)}, 415); return
             except ValueError as e:
                 self.send_json({"error": str(e)}, 400); return
+            if path == "/api/tracks":
+                self.post_tracks(data); return
             if path == "/api/palette/learn":
                 args.png_palette = []                        # learned again from the next frame
                 stats["version"] = stats.get("version", 0) + 1
@@ -471,6 +530,38 @@ def make_handler(grabber, args, stats):
                 self.send_json({"ok": True, "effects": effects, "settings": current_settings(args)})
             else:
                 self.post_control(data)
+
+        def post_tracks(self, data):
+            trk = grabber.tracker
+            if not trk:
+                self.send_json({"error": "Tracking is not available"}, 404); return
+            if not auth_token:
+                self.send_json({"error": "Only logged-in operators can change tracks - turn on "
+                                         "'Require login' in the RadarLink window"}, 403); return
+            who = f"{args.user}@{self.client_address[0]}"
+            act = data.get("action")
+            try:
+                num = lambda k: float(data[k])
+                if act == "add":
+                    tid = trk.add(num("x"), num("y"), data.get("name", ""), data.get("note", ""), who)
+                    self.send_json({"ok": True, "id": tid}); return
+                if act == "move":
+                    trk.move(str(data.get("id")), num("x"), num("y"), who)
+                elif act == "edit":
+                    trk.edit(str(data.get("id")), data.get("name"), data.get("note"), who)
+                elif act == "confirm":
+                    trk.confirm(str(data.get("id")), who)
+                elif act == "drop":
+                    trk.drop(str(data.get("id")), who)
+                elif act == "silence":
+                    trk.silence(who)
+                else:
+                    raise ValueError("Unknown action")
+            except (KeyError, TypeError):
+                self.send_json({"error": "Missing or invalid x / y"}, 400); return
+            except ValueError as e:
+                self.send_json({"error": str(e)}, 400); return
+            self.send_json({"ok": True})
 
         def post_control(self, data):
             ctl = stats.get("control")
@@ -500,10 +591,12 @@ def make_handler(grabber, args, stats):
 
         # ---- GET
         def do_GET(self):
-            if not self.check_auth():
-                return
             u = urllib.parse.urlsplit(self.path)
             path, q = u.path, urllib.parse.parse_qs(u.query)
+            if path.startswith("/oe/"):
+                self.oceaneye(path, q); return
+            if not self.check_auth():
+                return
             hub = stats.get("hub")
             if path == "/":
                 self.send_body(web.viewer(), "text/html; charset=utf-8")
@@ -515,6 +608,10 @@ def make_handler(grabber, args, stats):
                 self.send_body(about.photo_png(), "image/png", cache="max-age=3600")
             elif path == "/control":
                 self.send_body(web.control(), "text/html; charset=utf-8")
+            elif path == "/playback":
+                self.send_body(web.playback(), "text/html; charset=utf-8")
+            elif path.startswith("/api/rec/") or path.startswith("/rec/"):
+                self.recording(path, q)
             elif path == "/api/control":
                 ctl = stats.get("control")
                 if not auth_token:
@@ -536,11 +633,22 @@ def make_handler(grabber, args, stats):
                 geom = grabber.geometry() if w else {"width": 1, "height": 1, "cx": 0, "cy": 0, "r": 0,
                                                      "range_nm": args.range_nm, "orientation": args.orientation,
                                                      "north_corr": args.north_corr, "range_source": "manual"}
+                trk = grabber.tracker
+                tracks, alarms = trk.snapshot(geom if w else None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
-                                "png": bool(args.png_on),
+                                "png": bool(args.png_on), "tracks": tracks, "alarms": alarms,
+                                "operator": bool(auth_token),
                                 "points": ov.project(targets, own, geom, args) if w else [],
                                 "targets": targets, "own": own,
                                 "serial": hub.status() if hub else {"enabled": False}})
+            elif path == "/api/tracks":
+                trk = grabber.tracker
+                own = hub.state.snapshot_targets()[1] if hub else {}
+                tracks, alarms = trk.snapshot(None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
+                out = {"tracks": tracks, "utc": utc_iso(time.time()), "site": args.site_name}
+                if args.alarms_to_oceaneye:
+                    out["alarms"] = alarms
+                self.send_json(out)
             elif path == "/api/boxes":
                 try:
                     since = int(q.get("since", ["0"])[0]); wait = min(float(q.get("wait", ["0"])[0]), 25)
@@ -572,15 +680,22 @@ def make_handler(grabber, args, stats):
                     ok, buf = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     self.send_body(buf.tobytes(), "image/jpeg"); return
                 want_png = q.get("fmt") == ["png"]
-                _, jpg, t = grabber.wait_frame(-1, 0, clean=q.get("clean") == ["1"], png=want_png)
-                if not jpg:
+                frame = grabber.clean_frame if (want_png or q.get("clean") == ["1"]) else grabber.frame
+                t = grabber.last_frame_time
+                if frame is None:
                     self.send_error(503, "No frame yet"); return
+                pic = rrec.credit(frame, local_time(t, args))      # every snapshot carries the credit
+                ok, buf = cv2.imencode(".png" if want_png else ".jpg", pic,
+                                       [] if want_png else [cv2.IMWRITE_JPEG_QUALITY, 90])
+                if not ok:
+                    self.send_error(500); return
+                body = buf.tobytes()
                 self.send_response(200)
-                self.send_header("Content-Type", "image/png" if jpg[:4] == b"\x89PNG" else "image/jpeg")
-                self.send_header("Content-Length", str(len(jpg)))
+                self.send_header("Content-Type", "image/png" if want_png else "image/jpeg")
+                self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Timestamp", f"{t:.3f}")
-                self.end_headers(); self.wfile.write(jpg)
+                self.end_headers(); self.wfile.write(body)
             elif path == "/status":
                 t = grabber.last_frame_time
                 self.send_json({
@@ -619,6 +734,135 @@ def make_handler(grabber, args, stats):
                 pass
             finally:
                 stats["clients"] -= 1
+
+        def recording(self, path, q):
+            rec = stats.get("recorder")
+            if not rec:
+                self.send_json({"error": "Recording is not available"}, 404); return
+            arg = lambda k, d=None: q.get(k, [d])[0]
+            try:
+                if path == "/api/rec/status":
+                    self.send_json(rec.status())
+                elif path == "/api/rec/days":
+                    self.send_json({"days": rec.days(), "status": rec.status()})
+                elif path == "/api/rec/list":
+                    self.send_json({"times": rec.day_list(arg("day", ""))})
+                elif path == "/api/rec/meta":
+                    m = rec.meta(float(arg("t")))
+                    if not m:
+                        self.send_json({"error": "Nothing recorded"}, 404); return
+                    geom = m.get("geom")
+                    m = dict(m, local=local_time(m["t"], args),
+                             points=ov.project(m.get("targets") or [], m.get("own") or {}, geom, args) if geom else [])
+                    self.send_json(m)
+                elif path == "/rec/frame":
+                    t, data = rec.picture(float(arg("t")))
+                    if not data:
+                        self.send_error(404, "Nothing recorded"); return
+                    if arg("credit") == "1":
+                        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                        data = rrec.credited_jpeg(img, local_time(t, args))
+                        name = rrec.local_dt(t, args.tz_offset_h).strftime("radar_%Y%m%d_%H%M%S.jpg")
+                        self.send_file(data, "image/jpeg", name); return
+                    self.send_body(data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg",
+                                   cache="max-age=86400")
+                elif path == "/rec/export":
+                    t0, t1 = float(arg("from")), float(arg("to"))
+                    if t1 < t0:
+                        t0, t1 = t1, t0
+                    data, mime, ext, first = rec.export(t0, t1, arg("fmt", "mp4"), float(arg("fps", "5")))
+                    name = rrec.local_dt(first, args.tz_offset_h).strftime(f"radar_%Y%m%d_%H%M%S.{ext}")
+                    self.send_file(data, mime, name)
+                else:
+                    self.send_error(404)
+            except (TypeError, ValueError) as e:
+                self.send_json({"error": str(e) or "Bad request"}, 400)
+
+        def oceaneye(self, path, q):
+            self._cors = True
+            usage, client = stats["oe_usage"], self.client_address[0]
+            if not args.oe_on:
+                self.send_json({"error": "The OceanEye interface is turned off at this site"}, 403); return
+            key = roe.check_key(args.oe_keys, roe.presented_key(self.headers, q))
+            if not key:
+                usage.refuse(client, "missing or wrong key")
+                time.sleep(0.5)                                  # slow down guessing
+                self.send_json({"error": "Missing or wrong access key"}, 401); return
+            if not (path + "/").startswith(roe.PREFIX + "/"):
+                self.send_json({"error": f"Unsupported API version - this site offers {roe.PREFIX}"}, 404); return
+            usage.used(key, client, path)
+            sub = path[len(roe.PREFIX):].rstrip("/") or "/info"
+            hub, rec = stats.get("hub"), stats.get("recorder")
+            arg = lambda k, d=None: q.get(k, [d])[0]
+            w, h = grabber.out_size
+            geometry = lambda: {"area_mode": args.area_mode, "width": w, "height": h,
+                                "geometry": grabber.geometry() if w else None}
+            try:
+                if sub == "/info":
+                    self.send_json(roe.info(args))
+                elif sub == "/health":
+                    self.send_json(roe.health(args, grabber, hub, stats, rec))
+                elif sub == "/geometry":
+                    self.send_json(geometry())
+                elif sub == "/targets":
+                    self.send_json(roe.targets(hub))
+                elif sub == "/tracks":
+                    self.send_json(roe.tracks(args, grabber, hub))
+                elif sub == "/alarms":
+                    if not args.alarms_to_oceaneye:
+                        self.send_json({"error": "Track alarms are not sent to OceanEye from this site"}, 403); return
+                    self.send_json({"alarms": roe.tracks(args, grabber, hub)["alarms"]})
+                elif sub == "/state":
+                    self.send_json({"site": roe.site(args), "health": roe.health(args, grabber, hub, stats, rec),
+                                    "geometry": geometry(), "targets": roe.targets(hub),
+                                    "tracks": roe.tracks(args, grabber, hub)})
+                elif sub == "/picture":
+                    _, data, t = grabber.wait_frame(-1, 0, clean=True, png=arg("fmt") == "png")
+                    if not data:
+                        self.send_json({"error": "No picture yet"}, 503); return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-Timestamp", f"{t:.3f}")
+                    self.send_header("X-Capture-UTC", utc_iso(t))
+                    self.end_headers(); self.wfile.write(data)
+                elif sub == "/stream":
+                    self.stream(clean=True, png=arg("fmt") == "png")
+                elif sub == "/recording":
+                    if not rec:
+                        self.send_json({"error": "Recording is not available"}, 404); return
+                    self.send_json({"status": rec.status(), "days": rec.days()})
+                elif sub == "/recording/list":
+                    t0, t1 = float(arg("from", "0")), float(arg("to", str(time.time())))
+                    times = rec.list(min(t0, t1), max(t0, t1)) if rec else []
+                    self.send_json({"count": len(times), "times": times[:5000], "truncated": len(times) > 5000})
+                elif sub == "/recording/meta":
+                    m = rec.meta(float(arg("t"))) if rec else None
+                    if not m:
+                        self.send_json({"error": "Nothing recorded"}, 404); return
+                    self.send_json(dict(m, time_utc=utc_iso(m["t"])))
+                elif sub == "/recording/picture":
+                    t, data = rec.picture(float(arg("t"))) if rec else (None, None)
+                    if not data:
+                        self.send_json({"error": "Nothing recorded"}, 404); return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("X-Timestamp", f"{t:.3f}")
+                    self.send_header("X-Capture-UTC", utc_iso(t))
+                    self.end_headers(); self.wfile.write(data)
+                else:
+                    self.send_json({"error": "Unknown OceanEye endpoint", "see": f"{roe.PREFIX}/info"}, 404)
+            except (TypeError, ValueError) as e:
+                self.send_json({"error": str(e) or "Bad request"}, 400)
+
+        def send_file(self, data, mime, name):
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.end_headers(); self.wfile.write(data)
 
         def nmea_raw(self, hub):
             if not hub:
@@ -695,11 +939,18 @@ def _setup(a):
     if a.control_on:
         ctl.open(control_cfg(a))
     cam = vcam.VirtualCam(g)
-    stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam}
+    rec = rrec.Recorder(g, a, a.rec_dir)
+    trk = rtrk.Tracker(g, a, a.tracks_path)
+    g.tracker = trk
+    stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam, "recorder": rec,
+             "tracker": trk, "started": time.time(), "oe_usage": roe.Usage()}
     srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
     srv.daemon_threads = True
-    srv.radar_hub, srv.radar_control, srv.radar_vcam = hub, ctl, cam
+    srv.radar_hub, srv.radar_control, srv.radar_vcam, srv.radar_recorder = hub, ctl, cam, rec
+    srv.radar_tracker = trk
     g.start()
+    rec.start()
+    trk.start()
     if a.vcam_on:
         cam.start_cam()
     return g, srv, stats
@@ -717,7 +968,8 @@ def start_server(a):
 def stop_server(g, srv):
     g.stop()
     for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
-                 getattr(srv, "radar_vcam", None)):
+                 getattr(srv, "radar_vcam", None), getattr(srv, "radar_recorder", None),
+                 getattr(srv, "radar_tracker", None)):
         if part:
             part.stop() if hasattr(part, "stop") else part.close()
     srv.shutdown()
@@ -746,8 +998,9 @@ def main():
                    help="also output the picture as a virtual camera (needs OBS Studio + pyvirtualcam)")
     p.add_argument("--host", default="0.0.0.0", help="0.0.0.0 = all IPv4 + IPv6 addresses"); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--user"); p.add_argument("--password", default="")
-    p.add_argument("--save-dir", help="folder for periodic snapshots")
-    p.add_argument("--save-every", type=float, default=60, help="seconds between saved snapshots")
+    p.add_argument("--rec-dir", "--save-dir", dest="rec_dir", help="recording folder (default: recordings)")
+    p.add_argument("--rec-interval", type=int, choices=rrec.INTERVALS, help="seconds between recorded pictures")
+    p.add_argument("--no-record", dest="rec_on", action="store_false", default=None, help="do not record")
     p.add_argument("--serial", dest="serial_port", metavar="PORT",
                    help="radar NMEA serial port, e.g. COM3 (or a pyserial URL)")
     p.add_argument("--baud", dest="serial_baud", type=int, default=38400,
