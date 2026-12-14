@@ -11,3 +11,4 @@ portable/
 recordings/
 tracks.json
 certs/
+relay_config.json

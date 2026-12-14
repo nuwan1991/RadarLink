@@ -34,6 +34,7 @@ DEFAULTS = {
     "area_mode": "full", "crop_x": 0, "crop_y": 0, "crop_w": 1024, "crop_h": 1024,
     "circle_cx": 640, "circle_cy": 512, "circle_r": 500, "box_threshold": 3.0,
     "host": "0.0.0.0", "port": 8080, "auth": True, "https_on": False,
+    "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": os.path.join(HERE, "recordings"),
     "autostart": False, "verbose": False,
     "serial_on": False, "serial_port": "", "serial_baud": 38400, "nmea_port": 10110,
@@ -860,6 +861,50 @@ class App(tk.Tk):
             ttk.Button(t, text="Run RadarLink when Windows starts", command=self.add_startup
                        ).grid(row=r, column=0, columnspan=3, sticky="w", pady=4); r += 1
         self.check(t, r, "Verbose HTTP log (console)", "verbose", cfg); r += 1
+        ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8); r += 1
+        ttk.Label(t, text="Outward connection to the ops room", font=("Segoe UI", 9, "bold")
+                  ).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        self.check(t, r, "Connect out to a RadarLink Relay (for sites that cannot be reached directly)",
+                   "relay_on", cfg); r += 1
+        self.row_entry(t, r, "Relay address", "relay_host", cfg, 26); r += 1
+        self.row_entry(t, r, "Relay port", "relay_port", cfg, 8); r += 1
+        self.row_entry(t, r, "Site key", "relay_key", cfg, 26, show="•"); r += 1
+        ttk.Label(t, text="Fingerprint").grid(row=r, column=0, sticky="w")
+        ttk.Entry(t, width=26, textvariable=self.var("relay_fp", cfg), state="readonly").grid(row=r, column=1, sticky="w")
+        ttk.Button(t, text="Forget", width=7, command=self.relay_forget).grid(row=r, column=2, sticky="w"); r += 1
+        ttk.Button(t, text="Apply (restart)", command=self.apply).grid(row=r, column=0, sticky="w", pady=4); r += 1
+        self.lbl_relay = ttk.Label(t, text="", wraplength=320, justify="left")
+        self.lbl_relay.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        self.note(t, r, "The relay runs on the ops room PC (RadarLink Relay; 'Add site…' gives the key). "
+                        "This site then needs no port forwarding or firewall change. The fingerprint is learned "
+                        "on the first connection; a different relay certificate is refused until you press "
+                        "Forget."); r += 1
+
+    def relay_forget(self):
+        if messagebox.askyesno(APP, "Forget the relay's fingerprint? The next connection learns it again - "
+                                    "only do this if the relay's certificate was changed on purpose."):
+            self.v["relay_fp"].set("")
+            if self.g:
+                self.g.a.relay_fp = ""
+            self.save_cfg(quiet=True)
+
+    def show_relay(self):
+        link = self.stats.get("relay") if self.g and self.stats else None
+        if not self.v["relay_on"].get():
+            txt, col = "Off", "#555"
+        elif not link or not link.a.relay_on:
+            txt, col = "Press Apply (restart) to connect", "#a60"
+        else:
+            st = link.status()
+            if st["fingerprint"] and st["fingerprint"] != self.v["relay_fp"].get():
+                self.v["relay_fp"].set(st["fingerprint"]); self.save_cfg(quiet=True)   # learned on first use
+            if st["state"] == "connected":
+                txt = (f"Connected to {st['relay']} since {time.strftime('%H:%M', time.localtime(st['since']))}"
+                       f" · {st['tunnels']} open · {st['mb_out']} MB sent")
+                col = "#1a7f37"
+            else:
+                txt, col = f"{st['state'].capitalize()} {st['relay']}" + (f" - {st['error']}" if st["error"] else ""), "#a33"
+        self.lbl_relay.config(text=txt, foreground=col)
 
     # --- Recording tab
     def build_recording(self, nb, cfg):
@@ -1590,8 +1635,10 @@ class App(tk.Tk):
         self.show_png()
         self.show_rec()
         self.show_tracks()
-        if g and time.time() - getattr(self, "_oe_t", 0) > 3:
-            self._oe_t = time.time(); self.show_keys()
+        if time.time() - getattr(self, "_oe_t", 0) > 3:
+            self._oe_t = time.time(); self.show_relay()
+            if g:
+                self.show_keys()
         if g:
             ok = g.connected and g.last_frame_time and time.time() - g.last_frame_time < 5
             self.lbl_state.config(text="  LIVE  " if ok else "  NO SIGNAL  ",

@@ -42,6 +42,7 @@ import radarlink_oceaneye as roe
 import radarlink_overlay as ov
 import radarlink_palette as rpal
 import radarlink_record as rrec
+import radarlink_relay as rrel
 import radarlink_serial as rser
 import radarlink_tls as rtls
 import radarlink_tracks as rtrk
@@ -299,6 +300,7 @@ DEFAULTS = {
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "alarms_to_oceaneye": False, "tracks_path": None,
     "oe_on": True, "oe_keys": [], "site_id": None,
     "users": [], "https_on": False, "cert_path": None, "key_path": None,
+    "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     # virtual camera (window only)
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     # remote control (window only, never changed from the web)
@@ -448,6 +450,7 @@ def site_info(a, g, hub, stats):
             "area_mode": a.area_mode, "outside": "black = no data",
             "geometry": g.geometry() if w else None,
             "serial": hub.status() if hub else {"enabled": False},
+            "relay": stats["relay"].status() if stats.get("relay") else None,
             "tracks": "/api/tracks", "oceaneye_api": roe.PREFIX + "/info", "site_id": a.site_id,
             "recording": dict(stats["recorder"].status(), api={
                 "days": "/api/rec/days", "list": "/api/rec/list?day=YYYY-MM-DD", "meta": "/api/rec/meta?t=",
@@ -973,6 +976,9 @@ class IPv6Server(ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
+ThreadingHTTPServer.request_queue_size = 128     # default 5 refuses bursts (many viewers, or via the relay)
+
+
 def make_server(host, port, handler):
     """'0.0.0.0', '::' or '' = all addresses, IPv4 + IPv6 (falls back to IPv4 only
     if IPv6 is unavailable). Any other address = listen on that address only."""
@@ -1029,9 +1035,12 @@ def _setup(a):
         stats["cert"] = rtls.cert_info(a.cert_path)
     srv.radar_hub, srv.radar_control, srv.radar_vcam, srv.radar_recorder = hub, ctl, cam, rec
     srv.radar_tracker = trk
+    link = rrel.SiteLink(a, a.port)                      # outward connection to the ops room relay (if on)
+    stats["relay"] = srv.radar_relay = link
     g.start()
     rec.start()
     trk.start()
+    link.start()
     if a.vcam_on:
         cam.start_cam()
     return g, srv, stats
@@ -1050,7 +1059,7 @@ def stop_server(g, srv):
     g.stop()
     for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
                  getattr(srv, "radar_vcam", None), getattr(srv, "radar_recorder", None),
-                 getattr(srv, "radar_tracker", None)):
+                 getattr(srv, "radar_tracker", None), getattr(srv, "radar_relay", None)):
         if part:
             part.stop() if hasattr(part, "stop") else part.close()
     srv.shutdown()
@@ -1085,6 +1094,9 @@ def main():
     p.add_argument("--https", dest="https_on", action="store_true", default=None,
                    help="encrypt with HTTPS (a self-signed certificate is made if --cert is not given)")
     p.add_argument("--cert", dest="cert_path", help="certificate file (PEM)")
+    p.add_argument("--relay", metavar="HOST:PORT", help="connect out to a RadarLink Relay (ops room)")
+    p.add_argument("--relay-key", dest="relay_key", help="this site's key from the relay")
+    p.add_argument("--relay-fp", dest="relay_fp", help="relay certificate fingerprint (learned if not given)")
     p.add_argument("--key", dest="key_path", help="private key file (PEM)")
     p.add_argument("--serial", dest="serial_port", metavar="PORT",
                    help="radar NMEA serial port, e.g. COM3 (or a pyserial URL)")
@@ -1098,6 +1110,9 @@ def main():
     if a.list:
         list_devices(); return
     a.crop_box = list(a.crop) if a.crop else None
+    if a.relay:
+        host, _, port = a.relay.rpartition(":")
+        a.relay_on, a.relay_host, a.relay_port = True, host.strip("[]") or a.relay, int(port or 8700)
     if a.circle:
         a.circle = list(a.circle)
 

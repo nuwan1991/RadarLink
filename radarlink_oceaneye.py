@@ -130,6 +130,7 @@ def health(a, g, hub, stats, rec):
             "serial": {"enabled": bool(ser.get("enabled")), "connected": bool(ser.get("connected")),
                        "rate": ser.get("rate"), "error": ser.get("error", "")},
             "recording": rec.status() if rec else None, "disk": disk,
+            "relay": {k: v for k, v in stats["relay"].status().items() if k != "fingerprint"} if stats.get("relay") else None,
             "viewers": stats.get("clients", 0),
             "tracks": {"count": len(trk.tracks) if trk else 0,
                        "alarms_active": sum(1 for x in alarms if x["active"])}}

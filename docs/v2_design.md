@@ -29,6 +29,7 @@ operations room; OceanEye will later connect to each site directly.
 - Direct connection on the internal network, as today.
 - Optional outward connection to the ops room Windows PC, for future Starlink sites, so those sites need
   no firewall or admin changes.
+  Built as the RadarLink Relay (`radarlink_relay.py`) — see docs/outward_connection.md.
 
 ## 5. OceanEye interface
 - A fixed, versioned interface on every site that OceanEye connects to directly. It provides:
