@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+# RadarLink - Radar Capture & Remote Monitoring
+# (c) 2026 LCDR (L) WKMND Bandara. All rights reserved.
+"""Continuous recording at the radar site, playback and clip export.
+
+* One picture every 10, 30 or 60 s (the picture as sent: capture area applied, no burn-in),
+  stored exactly as already encoded for streaming (few-colour PNG when on, else JPEG).
+* With each picture: the time (UTC), picture geometry, own ship and radar targets.
+* Rolling storage: when the folder grows past the limit (default 5 GB) the oldest pictures go.
+* Snapshots and exported clips carry the credit strip; the stored pictures stay clean.
+
+Layout:  <folder>/<YYYY-MM-DD UTC>/<HHMMSS>.png|.jpg  +  index.jsonl (one JSON line per picture)
+"""
+import bisect, datetime, json, os, shutil, tempfile, threading, time
+
+import cv2
+import numpy as np
+
+import radarlink_about as about
+
+INTERVALS = (10, 30, 60)
+MAX_EXPORT_FRAMES = 3000
+EXPORT_FORMATS = ("mp4", "gif")
+
+
+def local_dt(t, tz_h):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone(datetime.timedelta(minutes=round(tz_h * 60))))
+
+
+# ---------------------------------------------------------------- credit strip
+def credit(frame, when=""):
+    """Picture with the credit strip added as a band below it (never covers the radar picture)."""
+    h, w = frame.shape[:2]
+    text = about.CREDIT + (f"  |  {when}" if when else "")
+    fs = max(0.35, min(0.7, w / 1600))
+    (tw, tht), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+    while tw > w - 8 and fs > 0.25:                                    # narrow picture: smaller text
+        fs -= 0.05
+        (tw, tht), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+    pad = max(3, int(5 * fs / 0.5))
+    band = (tht + base + 2 * pad + 1) // 2 * 2                          # even height for video codecs
+    img = np.zeros((h + band, w, 3), np.uint8)
+    img[:h] = frame
+    img[h:] = (24, 32, 24)
+    cv2.putText(img, text, (max(4, w - tw - 8), h + band - pad - base), cv2.FONT_HERSHEY_SIMPLEX, fs,
+                (225, 240, 225), 1, cv2.LINE_AA)
+    return img
+
+
+def credited_jpeg(frame, when="", quality=90):
+    ok, buf = cv2.imencode(".jpg", credit(frame, when), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if ok else None
+
+
+# ---------------------------------------------------------------- recorder
+class Recorder(threading.Thread):
+    """Samples the grabber's latest picture every rec_interval seconds into a rolling folder."""
+
+    def __init__(self, grabber, args, folder):
+        super().__init__(daemon=True)
+        self.g, self.a, self.folder = grabber, args, folder
+        self.lock = threading.Lock()
+        self.times, self.files, self.sizes = [], [], []     # sorted by time; files relative to folder
+        self.total = 0
+        self.error = ""
+        self.last_t = 0.0
+        self.stop_event = threading.Event()
+        self._meta_cache = (None, {})                         # (day folder, {file: meta})
+        self.scan()
+
+    # ---- catalogue
+    def scan(self):
+        items = []
+        try:
+            days = sorted(d for d in os.listdir(self.folder) if len(d) == 10 and d[4] == "-")
+        except OSError:
+            days = []
+        for d in days:
+            p = os.path.join(self.folder, d, "index.jsonl")
+            try:
+                with open(p, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            m = json.loads(line)
+                        except ValueError:
+                            continue
+                        rel = f"{d}/{m['f']}"
+                        if os.path.exists(os.path.join(self.folder, rel)):
+                            items.append((m["t"], rel, m.get("n", 0)))
+            except OSError:
+                continue
+        items.sort()
+        with self.lock:
+            self.times = [i[0] for i in items]
+            self.files = [i[1] for i in items]
+            self.sizes = [i[2] for i in items]
+            self.total = sum(self.sizes)
+
+    def stop(self):
+        self.stop_event.set()
+
+    def run(self):
+        while not self.stop_event.is_set():
+            a = self.a
+            iv = a.rec_interval if a.rec_interval in INTERVALS else 30
+            now = time.time()
+            nxt = (int(now) // iv + 1) * iv                    # on the clock: :00, :10, :20 ...
+            if self.stop_event.wait(max(0.05, nxt - now)):
+                break
+            if not a.rec_on:
+                continue
+            try:
+                self.sample()
+                self.error = ""
+            except OSError as e:
+                self.error = f"Recording error: {e}"
+                print(f"[!] {self.error}")
+
+    def sample(self):
+        g, a = self.g, self.a
+        data = g.png if (a.png_on and g.png) else g.clean_jpeg
+        t = g.last_frame_time
+        if not data or not t or time.time() - t > 10 or t == self.last_t:
+            return                                              # no signal: leave a gap
+        self.last_t = t
+        hub = g.hub
+        targets, own = hub.state.snapshot_targets() if hub else ([], {})
+        d = datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+        day = d.strftime("%Y-%m-%d")
+        ext = "png" if data[:4] == b"\x89PNG" else "jpg"
+        name = d.strftime("%H%M%S") + f"{int(t * 1000) % 1000:03d}.{ext}"
+        folder = os.path.join(self.folder, day)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, name), "wb") as f:
+            f.write(data)
+        w, h = g.out_size
+        meta = {"t": round(t, 3), "f": name, "n": len(data), "w": w, "h": h,
+                "geom": g.geometry() if w else None, "own": own, "targets": targets,
+                "tracks": g.track_list() if getattr(g, "tracker", None) else []}
+        with open(os.path.join(folder, "index.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(meta, separators=(",", ":")) + "\n")
+        with self.lock:
+            i = bisect.bisect(self.times, meta["t"])
+            self.times.insert(i, meta["t"]); self.files.insert(i, f"{day}/{name}"); self.sizes.insert(i, len(data))
+            self.total += len(data)
+        self.trim()
+
+    def trim(self):
+        """Delete the oldest pictures until the folder is within the size limit."""
+        limit = self.a.rec_max_gb * 1024 ** 3
+        removed_days = set()
+        while True:
+            with self.lock:
+                if self.total <= limit or len(self.times) <= 1:
+                    break
+                rel, n = self.files.pop(0), self.sizes.pop(0)
+                self.times.pop(0)
+                self.total -= n
+            try:
+                os.remove(os.path.join(self.folder, rel))
+            except OSError:
+                pass
+            removed_days.add(rel.split("/")[0])
+        for day in removed_days:                                # drop emptied day folders
+            p = os.path.join(self.folder, day)
+            try:
+                if not any(n != "index.jsonl" for n in os.listdir(p)):
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
+
+    # ---- queries
+    def status(self):
+        a = self.a
+        with self.lock:
+            n, total = len(self.times), self.total
+            oldest = self.times[0] if n else None
+            newest = self.times[-1] if n else None
+        limit = a.rec_max_gb * 1024 ** 3
+        avg = total / n if n else 0
+        iv = a.rec_interval if a.rec_interval in INTERVALS else 30
+        covers = (limit / avg * iv / 86400) if avg else None
+        return {"on": bool(a.rec_on), "interval": iv, "count": n, "bytes": total, "max_bytes": int(limit),
+                "used_pct": round(100 * total / limit, 1) if limit else 0,
+                "oldest": oldest, "newest": newest, "avg_kb": round(avg / 1024, 1),
+                "covers_days": round(covers, 1) if covers else None, "error": self.error,
+                "oldest_local": local_dt(oldest, a.tz_offset_h).strftime("%Y-%m-%d %H:%M:%S") if oldest else None,
+                "newest_local": local_dt(newest, a.tz_offset_h).strftime("%Y-%m-%d %H:%M:%S") if newest else None,
+                "tz_label": a.tz_label}
+
+    def days(self):
+        """Recorded days in local time: [{day, count, first, last}]."""
+        out = {}
+        tz = self.a.tz_offset_h
+        with self.lock:
+            times = list(self.times)
+        for t in times:
+            d = local_dt(t, tz).strftime("%Y-%m-%d")
+            e = out.setdefault(d, {"day": d, "count": 0, "first": t, "last": t})
+            e["count"] += 1; e["last"] = t
+        return list(out.values())
+
+    def list(self, t0, t1):
+        with self.lock:
+            i, j = bisect.bisect_left(self.times, t0), bisect.bisect_right(self.times, t1)
+            return list(self.times[i:j])
+
+    def day_list(self, day):
+        d = datetime.datetime.strptime(day, "%Y-%m-%d").replace(
+            tzinfo=datetime.timezone(datetime.timedelta(minutes=round(self.a.tz_offset_h * 60))))
+        t0 = d.timestamp()
+        return self.list(t0, t0 + 86400 - 0.001)
+
+    def find(self, t):
+        """Nearest recorded picture to time t -> (t, absolute path) or None."""
+        with self.lock:
+            if not self.times:
+                return None
+            i = bisect.bisect_left(self.times, t)
+            if i == len(self.times) or (i > 0 and t - self.times[i - 1] < self.times[i] - t):
+                i -= 1
+            return self.times[i], os.path.join(self.folder, self.files[i])
+
+    def meta(self, t):
+        hit = self.find(t)
+        if not hit:
+            return None
+        path = hit[1]
+        day, name = os.path.basename(os.path.dirname(path)), os.path.basename(path)
+        if self._meta_cache[0] != day:
+            cache = {}
+            try:
+                with open(os.path.join(self.folder, day, "index.jsonl"), encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            m = json.loads(line); cache[m["f"]] = m
+                        except ValueError:
+                            pass
+            except OSError:
+                pass
+            self._meta_cache = (day, cache)
+        return self._meta_cache[1].get(name)
+
+    def picture(self, t):
+        hit = self.find(t)
+        if not hit:
+            return None, None
+        try:
+            with open(hit[1], "rb") as f:
+                return hit[0], f.read()
+        except OSError:
+            return None, None
+
+    # ---- export
+    def export(self, t0, t1, fmt="mp4", fps=5.0):
+        """Clip of the recorded pictures between t0 and t1 with the credit strip -> (bytes, mime, ext, first time)."""
+        if fmt not in EXPORT_FORMATS:
+            raise ValueError("Format must be mp4 or gif")
+        times = self.list(t0, t1)
+        if not times:
+            raise ValueError("No recorded pictures in that time window")
+        if len(times) > MAX_EXPORT_FRAMES:
+            raise ValueError(f"Too many pictures ({len(times)}); choose a shorter window "
+                             f"(up to {MAX_EXPORT_FRAMES})")
+        fps = min(max(float(fps), 0.5), 30.0)
+        size = None
+        frames = []
+        for t in times:
+            _, data = self.picture(t)
+            img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+            if img is None:
+                continue
+            if size is None:
+                size = (img.shape[1] // 2 * 2, img.shape[0] // 2 * 2)   # even size for video codecs
+            if (img.shape[1], img.shape[0]) != size:
+                img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+            when = local_dt(t, self.a.tz_offset_h).strftime("%Y-%m-%d %H:%M:%S ") + (self.a.tz_label or "")
+            frames.append(credit(img, when))
+        if not frames:
+            raise ValueError("The recorded pictures could not be read")
+        if fmt == "gif":
+            return gif_bytes(frames, fps), "image/gif", "gif", times[0]
+        fd, path = tempfile.mkstemp(suffix=".mp4")
+        os.close(fd)
+        try:
+            fh, fw = frames[0].shape[:2]                            # includes the credit band
+            vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (fw, fh))
+            if not vw.isOpened():
+                raise ValueError("MP4 export is not available on this PC")
+            for f in frames:
+                vw.write(f)
+            vw.release()
+            with open(path, "rb") as f:
+                return f.read(), "video/mp4", "mp4", times[0]
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def gif_bytes(frames, fps):
+    """Animated GIF (needs Pillow)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        raise ValueError("GIF export needs Pillow (python -m pip install pillow); use MP4 instead")
+    import io
+    k = min(1.0, 800 / frames[0].shape[1])                     # GIFs are large: at most 800 px wide
+    if k < 1:
+        frames = [cv2.resize(f, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) for f in frames]
+    imgs = [Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB)).quantize(colors=128) for f in frames]
+    buf = io.BytesIO()
+    imgs[0].save(buf, "GIF", save_all=True, append_images=imgs[1:], duration=int(1000 / fps), loop=0)
+    return buf.getvalue()

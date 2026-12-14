@@ -10,8 +10,17 @@ E = html.escape
 
 _FOOT = (f'<div class="foot">{E(about.CREDIT)} &middot; v{E(about.VERSION)} &middot; '
          f'{E(about.COPYRIGHT)}</div>')
-_NAV = ('<a href="/">live view</a> &middot; <a href="/settings">settings</a> &middot; '
-        '<a href="/control">control</a> &middot; <a href="/about">about &amp; help</a>')
+_NAV = ('<a href="/">live view</a> &middot; <a href="/playback">playback</a> &middot; '
+        '<span class="rl-admin"><a href="/settings">settings</a> &middot; </span>'
+        '<span class="rl-oper"><a href="/control">control</a> &middot; </span><a href="/about">about &amp; help</a>'
+        '<span class="rl-me"></span>')
+# every page: show who is signed in, and hide links the account cannot use
+_ME_JS = """fetch(location.origin+'/api/me').then(r=>r.json()).then(j=>{const R=j.roles.indexOf(j.role);
+document.querySelectorAll('.rl-me').forEach(e=>e.textContent=(j.login?' \u00b7 signed in as '+j.name+' ('+j.role+')':
+ ' \u00b7 login off')+(j.https?' \u00b7 \U0001F512 encrypted':''));
+document.querySelectorAll('.rl-admin').forEach(e=>{if(R<2)e.style.display='none';});
+document.querySelectorAll('.rl-oper').forEach(e=>{if(j.login&&R<1)e.style.display='none';});}).catch(()=>{});
+"""
 
 
 def _page(title, css, body, script="", foot=_FOOT):
@@ -19,7 +28,7 @@ def _page(title, css, body, script="", foot=_FOOT):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{E(title)}</title><style>
 .foot{{font-size:11px;color:#6a6;padding:8px 4px;text-align:center}}
-{css}</style></head><body>{body}{foot}<script>{script}</script></body></html>"""
+{css}</style></head><body>{body}{foot}<script>{_ME_JS}{script}</script></body></html>"""
 
 
 # ------------------------------------------------------------------ live view
@@ -42,7 +51,25 @@ body.tg #v{max-height:60vh}
 body.tg #tp{display:block}
 table{border-collapse:collapse;width:100%}th,td{padding:2px 6px;border-bottom:1px solid #133;text-align:right}
 th{color:#7c7;font-weight:normal}td:nth-child(2),th:nth-child(2){text-align:left}
-#own{color:#cfc;margin:4px 0}.dim{color:#585}"""
+#own{color:#cfc;margin:4px 0}.dim{color:#585}
+#vp{position:relative;overflow:hidden;touch-action:none;cursor:grab}#vp.pan{cursor:grabbing}
+#zm{position:relative;transform-origin:0 0}
+#zc{position:absolute;right:6px;bottom:6px;display:flex;gap:4px;align-items:center;line-height:normal;z-index:2}
+#zc button{min-width:38px;height:38px;font-size:18px;background:#012a;color:#dfd;border:1px solid #4a4;
+ border-radius:6px;cursor:pointer;padding:0 8px}#zc button:hover{background:#033c}
+#zl{font:12px sans-serif;color:#cfc;background:#012a;padding:3px 6px;border-radius:4px;min-width:40px}
+#zc.min #zl{display:none}
+#zc button.on{background:#7a5a00;border-color:#fc3}#vp.add{cursor:crosshair}
+#al{display:none;background:#8a1010;color:#fff;padding:6px;font-size:14px;text-align:left;max-width:1000px;margin:0 auto 4px;
+ border-radius:4px}#al.on{display:block}#al.quiet{background:#5a3a10}
+#al div{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:2px 0}
+#al button,#info button,#tt button{font-size:14px;min-height:32px;background:#122;color:#fff;border:1px solid #c88;border-radius:5px;
+ padding:3px 9px;cursor:pointer}#info button{border-color:#4a4;margin:4px 4px 0 0}
+#hint{display:none;color:#fc3;font-size:14px;padding:2px}#hint.on{display:block}
+#snd{color:#fc3;cursor:pointer;font-size:13px}
+#tt{display:none;max-width:1000px;margin:4px auto;text-align:left;font-size:13px;padding:0 6px}#tt.on{display:block}
+#tt .alarm td{color:#fc3}#tt .danger td{color:#f66}
+.k{pointer-events:auto;cursor:pointer}"""
 
 _VFOOT = (f'<div id="vfoot"><span id="clock"></span> &middot; {E(about.CREDIT)} &middot; v{E(about.VERSION)} &middot; '
           f'{E(about.COPYRIGHT)}</div>')
@@ -50,10 +77,16 @@ _VFOOT = (f'<div id="vfoot"><span id="clock"></span> &middot; {E(about.CREDIT)} 
 VIEWER_BODY = f"""
 <div id="s"><b>RadarLink</b> <span class="dim">by {E(about.DESIGNER)}</span> &middot;
 <a href="/snapshot" target="_blank">snapshot</a> &middot; {_NAV} &middot; <span id="st"></span></div>
-<div id="wrap"><img id="v" src="/stream?clean=1" alt="radar">
-<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g></svg>
+<div id="al"></div><div id="hint"></div>
+<div id="wrap"><div id="vp"><div id="zm"><img id="v" src="/stream?clean=1" alt="radar" draggable="false">
+<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g><g id="tk"></g></svg></div>
+<div id="zc" class="min"><button id="tadd" title="New track: tap an echo" style="display:none">&#10010; Track</button>
+<span id="zl">100%</span><button id="zo" title="Zoom out">&minus;</button>
+<button id="zi" title="Zoom in">+</button><button id="zf" title="Whole picture">Fit</button></div></div>
 <div id="bx"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>
 {_VFOOT}
+<div id="tt"><b>Manual tracks</b> <span id="snd"></span><table><thead><tr><th>Id</th><th>Name</th><th>Brg</th>
+<th>Dist</th><th>Spd</th><th>Crs</th><th>CPA</th><th>TCPA</th><th>State</th><th>Note</th></tr></thead><tbody id="ttb"></tbody></table></div>
 <div id="tp"><div id="own"></div><table><thead><tr><th>#</th><th>Name</th><th>Brg</th><th>Dist</th>
 <th>Spd</th><th>Crs</th><th>CPA</th><th>TCPA</th><th>Status</th><th>Age</th></tr></thead>
 <tbody id="tb"></tbody></table><div id="ns" class="dim"></div></div>"""
@@ -66,7 +99,8 @@ const LS=window.localStorage||{};
 const P={};function prefs(){P.oc=LS.rl_oc||'#000000';P.ov=LS.rl_ov!=='0';P.bx=LS.rl_bx!=='0';P.bp=LS.rl_bp||'side';
  $('bx').style.display=P.bx?'':'none';}
 prefs();window.addEventListener('storage',()=>{prefs();drawDonut();draw();placeBoxes();});
-let G=null, O=null;
+let G=null, O=null, FMT='jpeg';
+const SRC=()=>FMT==='png'?'/stream?fmt=png':'/stream?clean=1';
 function el(tag,attrs,parent){const e=document.createElementNS(SVG,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
 function drawDonut(){const d=$('donut');
  if(!G||O.area_mode!=='circle'||P.oc==='#000000'){d.setAttribute('d','');return;}
@@ -100,14 +134,18 @@ function table(){const tb=$('tb');tb.replaceChildren();const o=O.own||{};
    const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
  const s=O.serial;$('ns').textContent='Serial '+s.port+' @ '+s.baud+': '+(s.connected?'connected':'not connected')+
   ' | '+s.rate+' sentences/s | NMEA TCP port '+s.tcp_port+' ('+s.tcp_clients+' clients)'+(s.error?' | '+s.error:'');}
-async function overlay(){try{const r=await fetch(location.origin+'/api/overlay');O=await r.json();G=O.geom;
+let OT=0;                 // time of the last good update: alarms only sound while RadarLink is reachable
+async function overlay(){try{const r=await fetch(location.origin+'/api/overlay');if(!r.ok)throw new Error(r.status);
+ O=await r.json();G=O.geom;OT=Date.now();
+ tracks();
+ const f=O.png?'png':'jpeg';if(f!==FMT){FMT=f;$('v').src=SRC()+'&t='+Date.now();}
  $('ov').setAttribute('viewBox',`0 0 ${G.width} ${G.height}`);
  document.body.classList.toggle('tg',O.serial.enabled);drawDonut();draw();placeBoxes();if(O.serial.enabled)table();}catch(e){}}
 overlay();setInterval(overlay,1000);
 setInterval(async()=>{try{const r=await fetch(location.origin+'/status');const j=await r.json();$('clock').textContent=j.local||'';
  $('st').textContent=(j.connected?'SIGNAL OK':'NO SIGNAL')+' | '+j.fps.toFixed(1)+' fps | age '+j.age_s.toFixed(1)+'s | viewers '+j.clients;}
  catch(e){$('st').textContent='connection lost';}},1000);
-$('v').onerror=function(){setTimeout(()=>{this.src='/stream?clean=1&t='+Date.now()},2000)};
+$('v').onerror=function(){setTimeout(()=>{this.src=SRC()+'&t='+Date.now()},2000)};
 // ---- data boxes: only changed boxes are downloaded
 const BOX={};let bver=0,lastFull=0;
 // "beside": boxes go in the empty space left/right of the picture (not covering it), at up to
@@ -130,7 +168,106 @@ async function boxes(){for(;;){try{const full=Date.now()-lastFull>60000;if(full)
   for(const it of j.boxes){let b=BOX[it.id];if(!b){const im=document.createElement('img');$('bx').appendChild(im);b=BOX[it.id]={img:im};}
    Object.assign(b,{w:it.w,h:it.h,zoom:it.zoom,corner:it.corner,label:it.label});b.img.src='/box/'+it.id+'.png?v='+it.v;}
   placeBoxes();}catch(e){await new Promise(r=>setTimeout(r,3000));}}}
-boxes();"""
+boxes();
+// ---- zoom & pan: changes only this browser's view, never the picture sent
+const Z={z:1,tx:0,ty:0};const vp=$('vp'),zm=$('zm');
+function zApply(){const W=vp.clientWidth,H=vp.clientHeight;
+ Z.z=Math.min(8,Math.max(1,Z.z));Z.tx=Math.min(0,Math.max(W-W*Z.z,Z.tx));Z.ty=Math.min(0,Math.max(H-H*Z.z,Z.ty));
+ zm.style.transform=`translate(${Z.tx}px,${Z.ty}px) scale(${Z.z})`;$('zl').textContent=Math.round(Z.z*100)+'%';
+ $('zc').classList.toggle('min',Z.z===1);}
+function zoomAt(f,x,y){const W=vp.clientWidth,H=vp.clientHeight;if(x==null){x=W/2;y=H/2;}
+ const z=Math.min(8,Math.max(1,Z.z*f)),u=(x-Z.tx)/Z.z,v=(y-Z.ty)/Z.z;Z.tx=x-u*z;Z.ty=y-v*z;Z.z=z;zApply();}
+function rel(e){const r=vp.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
+$('zi').onclick=e=>{e.stopPropagation();zoomAt(1.5);};$('zo').onclick=e=>{e.stopPropagation();zoomAt(1/1.5);};
+$('zf').onclick=e=>{e.stopPropagation();Z.z=1;Z.tx=Z.ty=0;zApply();};
+for(const b of $('zc').querySelectorAll('button'))b.onpointerdown=e=>e.stopPropagation();
+vp.addEventListener('wheel',e=>{e.preventDefault();const[x,y]=rel(e);zoomAt(e.deltaY<0?1.25:0.8,x,y);},{passive:false});
+vp.ondblclick=e=>{if(e.target.closest('#zc'))return;const[x,y]=rel(e);if(Z.z>1){Z.z=1;Z.tx=Z.ty=0;zApply();}else zoomAt(2.5,x,y);};
+const PT=new Map();let G0=null,moved=false;
+function gesture(){const p=[...PT.values()];
+ if(p.length>=2){const[a,b]=p;return{two:true,d:Math.hypot(a[0]-b[0],a[1]-b[1]),x:(a[0]+b[0])/2,y:(a[1]+b[1])/2,z:Z.z,tx:Z.tx,ty:Z.ty};}
+ if(p.length===1)return{two:false,x:p[0][0],y:p[0][1],tx:Z.tx,ty:Z.ty};return null;}
+vp.onpointerdown=e=>{PT.set(e.pointerId,rel(e));G0=gesture();moved=false;};
+vp.onpointermove=e=>{if(!PT.has(e.pointerId))return;PT.set(e.pointerId,rel(e));const g=gesture();if(!g||!G0)return;
+ if(g.two&&G0.two){const z=Math.min(8,Math.max(1,G0.z*g.d/G0.d)),u=(G0.x-G0.tx)/G0.z,v=(G0.y-G0.ty)/G0.z;
+  Z.z=z;Z.tx=g.x-u*z;Z.ty=g.y-v*z;moved=true;zApply();return;}
+ if(!g.two&&!G0.two){const dx=g.x-G0.x,dy=g.y-G0.y;if(!moved&&Math.hypot(dx,dy)<5)return;
+  if(!moved){moved=true;vp.setPointerCapture(e.pointerId);vp.classList.add('pan');}
+  Z.tx=G0.tx+dx;Z.ty=G0.ty+dy;zApply();}};
+function up(e){PT.delete(e.pointerId);G0=gesture();vp.classList.remove('pan');}
+vp.onpointerup=up;vp.onpointercancel=up;
+vp.addEventListener('click',e=>{if(moved){e.stopPropagation();moved=false;}},true);
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;
+ if(e.key==='+'||e.key==='=')zoomAt(1.25);else if(e.key==='-')zoomAt(0.8);else if(e.key==='0'){Z.z=1;Z.tx=Z.ty=0;zApply();}});
+window.addEventListener('resize',zApply);
+// ---- manual tracks and their alarms (changes only by logged-in operators)
+let MODE=null;            // null | 'add' | track id being re-clicked
+function tpost(b){return fetch(location.origin+'/api/tracks',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify(b)}).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);overlay();return j;})
+ .catch(e=>alert('Track: '+e.message));}
+function setMode(m,text){MODE=m;vp.classList.toggle('add',!!m);$('tadd').classList.toggle('on',m==='add');
+ $('hint').textContent=text||'';$('hint').classList.toggle('on',!!m);}
+$('tadd').onclick=e=>{e.stopPropagation();setMode(MODE==='add'?null:'add','Tap the echo to track (Esc to cancel)');};
+document.addEventListener('keydown',e=>{if(e.key==='Escape')setMode(null);});
+function picXY(e){const r=$('v').getBoundingClientRect();return [(e.clientX-r.left)*G.width/r.width,(e.clientY-r.top)*G.height/r.height];}
+vp.addEventListener('click',e=>{if(!MODE||!G||e.target.closest('#zc'))return;e.stopPropagation();const[x,y]=picXY(e);
+ if(MODE==='add'){const name=prompt('Name for the new track (optional):','');if(name===null){setMode(null);return;}
+  tpost({action:'add',x,y,name});}
+ else tpost({action:'move',id:MODE,x,y});setMode(null);});
+const TC={tracking:'#3cf',alarm:'#fc3',danger:'#f33'};
+function tracks(){const g=$('tk');g.replaceChildren();const T=O.tracks||[];$('tadd').style.display=O.operator?'':'none';
+ if(!G)return;const s=G.width/800;
+ for(const t of T){const c=t.state!=='tracking'?TC.alarm:t.danger?TC.danger:TC.tracking,r=Math.max(6,8*s);
+  const gg=el('g',{class:'k'+(t.state!=='tracking'||t.danger?' danger':'')},g);
+  el('path',{d:`M${t.x} ${t.y-r}L${t.x+r} ${t.y}L${t.x} ${t.y+r}L${t.x-r} ${t.y}Z`,fill:'none',stroke:c,'stroke-width':1.8*s},gg);
+  el('circle',{cx:t.x,cy:t.y,r:16*s,fill:'transparent'},gg);
+  if(t.vx!==t.x||t.vy!==t.y)el('line',{x1:t.x,y1:t.y,x2:t.vx,y2:t.vy,stroke:c,'stroke-width':1.6*s},gg);
+  const tx=el('text',{x:t.x+r+3*s,y:t.y-r,fill:c,'font-size':13*s,'font-family':'sans-serif','font-weight':'bold'},gg);
+  tx.textContent=t.name+(t.state!=='tracking'?' ('+t.state.toUpperCase()+')':'');
+  gg.onclick=ev=>{if(MODE)return;ev.stopPropagation();tinfo(t,ev);};}
+ alarms();ttable();}
+function tinfo(t,ev){const b=$('info');b.replaceChildren();
+ const rows=[['Track',t.id+' '+t.name],['Bearing',n(t.brg)+'°'],['Distance',n(t.dist,2)+' NM'],['Speed',n(t.spd)+' kn'],
+  ['Course',n(t.crs)+'°'],['CPA',n(t.cpa,2)+' NM'],['TCPA',n(t.tcpa)+' min'],['State',t.state],
+  ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.by||'-']];
+ for(const[k,v]of rows){const d=document.createElement('div');d.textContent=k+': '+v;b.appendChild(d);}
+ if(O.operator){const add=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=e=>{e.stopPropagation();b.style.display='none';f();};b.appendChild(x);};
+  add('Rename',()=>{const nm=prompt('Track name:',t.name);if(nm===null)return;const nt=prompt('Note:',t.note||'');
+   tpost({action:'edit',id:t.id,name:nm,note:nt===null?t.note:nt});});
+  add('Re-click',()=>setMode(t.id,'Tap where '+t.name+' is now (Esc to cancel)'));
+  if(t.state!=='tracking')add('Confirm',()=>tpost({action:'confirm',id:t.id}));
+  add('Drop',()=>{if(confirm('Drop track '+t.name+'?'))tpost({action:'drop',id:t.id});});}
+ const w=$('wrap').getBoundingClientRect();b.style.left=Math.min(ev.clientX-w.left+10,w.width-180)+'px';
+ b.style.top=Math.max(ev.clientY-w.top-20,0)+'px';b.style.display='block';}
+function alarms(){const A=O.alarms||[],box=$('al');box.replaceChildren();
+ box.classList.toggle('on',A.length>0);box.classList.toggle('quiet',A.every(a=>a.acked||!a.active));
+ for(const a of A){const d=document.createElement('div');const sp=document.createElement('span');
+  sp.textContent='⚠ '+a.name+' ('+a.track+'): '+a.text+(a.active?'':' - recovered')+(a.acked?' [silenced]':'')+' - '+a.age_s+' s ago';d.appendChild(sp);
+  const t=(O.tracks||[]).find(x=>x.id===a.track);
+  if(O.operator&&t){const add=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=f;d.appendChild(x);};
+   add('Re-click',()=>setMode(t.id,'Tap where '+t.name+' is now (Esc to cancel)'));add('Confirm',()=>tpost({action:'confirm',id:t.id}));
+   add('Drop',()=>{if(confirm('Drop track '+t.name+'?'))tpost({action:'drop',id:t.id});});}
+  box.appendChild(d);}
+ if(A.length){const d=document.createElement('div');const x=document.createElement('button');
+  if(O.operator){x.textContent='Silence alarms';x.onclick=()=>tpost({action:'silence'});}
+  else{x.textContent=MUTE?'Sound on here':'Mute here';x.onclick=()=>{MUTE=!MUTE;alarms();};}
+  d.appendChild(x);box.appendChild(d);}}
+function ttable(){const T=O.tracks||[];$('tt').classList.toggle('on',T.length>0);const tb=$('ttb');tb.replaceChildren();
+ for(const t of T){const tr=document.createElement('tr');if(t.state!=='tracking')tr.className='alarm';else if(t.danger)tr.className='danger';
+  for(const c of [t.id,t.name,n(t.brg),n(t.dist,2),n(t.spd),n(t.crs),n(t.cpa,2),n(t.tcpa),t.state,t.note||'']){
+   const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}
+  tr.onclick=ev=>tinfo(t,ev);tb.appendChild(tr);}}
+// alarm sound: browsers allow it only after the page has been touched once
+let AC=null,MUTE=false;
+document.addEventListener('pointerdown',()=>{if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}
+ else if(AC.state==='suspended')AC.resume();},true);
+function beep(){if(!AC||AC.state!=='running')return;const t=AC.currentTime;
+ for(const k of [0,0.3]){const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=880;o.connect(g);g.connect(AC.destination);
+  g.gain.setValueAtTime(0.25,t+k);g.gain.setValueAtTime(0,t+k+0.18);o.start(t+k);o.stop(t+k+0.2);}}
+setInterval(()=>{const fresh=Date.now()-OT<5000;
+ if(!fresh&&O&&O.alarms&&O.alarms.length){O.alarms=[];O.tracks=[];tracks();}      // RadarLink gone: no stale alarms
+ const A=(O&&O.alarms)||[],ring=fresh&&A.some(a=>a.active&&!a.acked)&&!MUTE;
+ $('snd').textContent=A.length&&(!AC||AC.state!=='running')?'(tap the page to allow the alarm sound)':'';if(ring)beep();},2000);"""
 
 
 def viewer():
@@ -170,8 +307,26 @@ Turn on <i>Require login</i> in the RadarLink window (Network tab) when testing 
 <div class="row"><label>Time zone</label>UTC + <input type="number" id="tz_offset_h" step="0.25" min="-12" max="14"> h
 label <input type="text" id="tz_label" style="width:70px"><button id="apply_tz">Apply</button>
 <span class="note">Sri Lanka = 5.5, SLST</span></div>
+<div class="row"><label>Live view picture</label>
+<label style="min-width:0"><input type="checkbox" id="png_on"> few-colour PNG</label>
+up to <select id="png_colours"><option>4</option><option>8</option><option>16</option><option>32</option><option>64</option></select> colours
+<button id="relearn">Re-learn colours</button></div>
+<div class="row"><label></label><span id="swatch"></span><span class="note" id="sizes"></span></div>
+<div class="note">Radar screens use few colours: PNG keeps them exact and is usually much smaller than JPEG.
+Only the web live view uses it; VLC, the virtual camera and OceanEye keep JPEG. Re-learn after changing the radar's colours or day/night mode.</div>
 <div class="row"><label>Presets</label><button data-p="10,80,1">LAN / fast</button>
 <button data-p="5,75,1">Normal</button><button data-p="1,50,0.6">VSAT / slow</button></div>
+
+<h2>Recording at this site</h2>
+<div class="row"><label>Record</label><input type="checkbox" id="rec_on">
+<span class="note">one picture with the targets, continuously</span></div>
+<div class="row"><label>One picture every</label><select id="rec_interval"><option value="10">10 seconds</option>
+<option value="30">30 seconds</option><option value="60">1 minute</option></select></div>
+<div class="row"><label>Keep up to</label><input type="number" id="rec_max_gb" step="0.5" min="0.5" max="2000"> GB
+<span class="note">oldest pictures are deleted first</span></div>
+<div class="row"><label></label><button class="p" id="apply_rec">Apply recording</button>
+<a href="/playback">open playback</a></div>
+<div class="row"><label></label><span class="note" id="recst"></span></div>
 
 <h2>This browser's live view</h2>
 <div class="row"><label>Outside colour</label><input type="color" id="p_oc"><span class="note">shown outside the radar circle (black = none)</span></div>
@@ -216,6 +371,15 @@ TCPA &lt; <input type="number" id="tcpa_min" step="1" min="0"> min</div>
 <label style="min-width:0"><input type="checkbox" id="burn_boxes"> data boxes</label>
 <span class="note">for VLC / snapshots; costs CPU</span></div>
 <div class="row"><label></label><button class="p" id="apply_ovl">Apply overlay settings</button></div>
+
+<h2>Manual tracking</h2>
+<div class="row"><label>Echo colour</label>saturation &ge; <input type="number" id="trk_min_sat" min="0" max="255">
+brightness &ge; <input type="number" id="trk_min_val" min="0" max="255">
+<span class="note">what counts as an echo (saturation 0 = brightness only)</span></div>
+<div class="row"><label>Top speed</label><input type="number" id="trk_max_kn" min="5" max="200" step="1"> kn
+<span class="note">a jump faster than this raises an alarm</span></div>
+<div class="row"><label>OceanEye</label><label style="min-width:0"><input type="checkbox" id="alarms_to_oceaneye"> send track alarms to OceanEye</label></div>
+<div class="row"><label></label><button class="p" id="apply_trk">Apply tracking settings</button></div>
 
 <h2>Site (for OceanEye)</h2>
 <div class="row"><label>Site name</label><input type="text" id="site_name" style="width:220px"></div>
@@ -276,7 +440,20 @@ for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{const[f,q,s]
  $('fps').value=f;$('quality').value=q;$('scale').value=s;send(['fps','quality','scale']);};
 $('res').onchange=()=>{if($('res').value){const[w,h]=$('res').value.split('x');setv('width',w);setv('height',h);}};
 $('apply_cap').onclick=()=>send(CAP);$('apply_ser').onclick=()=>send(SER);$('apply_ovl').onclick=()=>send(OVL);
-$('apply_site').onclick=()=>send(SITE);$('apply_tz').onclick=()=>send(['tz_offset_h','tz_label']);
+$('apply_site').onclick=()=>send(SITE);
+$('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','alarms_to_oceaneye']);
+$('apply_rec').onclick=()=>send(['rec_on','rec_interval','rec_max_gb']);
+async function recst(){try{const r=await fetch(location.origin+'/api/rec/status');const s=await r.json();
+ $('recst').textContent=s.count+' pictures, '+(s.bytes/1073741824).toFixed(2)+' GB used ('+s.used_pct+'%)'+
+ (s.covers_days?' - the limit holds about '+s.covers_days+' days at this rate':'')+(s.error?' - '+s.error:'');}catch(e){}}
+recst();setInterval(recst,10000);
+$('png_on').onchange=()=>send(['png_on']);$('png_colours').onchange=()=>send(['png_colours']);
+$('relearn').onclick=async()=>{try{const r=await fetch(location.origin+'/api/palette/learn',{method:'POST',
+ headers:{'Content-Type':'application/json'},body:'{}'});if(!r.ok)throw new Error((await r.json()).error);
+ msg('Colours will be learned again from the next picture');}catch(e){msg('Error: '+e.message,true);}};
+function swatches(p){const d=$('swatch');d.replaceChildren();for(const c of p||[]){const x=document.createElement('span');
+ Object.assign(x.style,{display:'inline-block',width:'14px',height:'14px',background:c,border:'1px solid #555',marginRight:'2px'});
+ x.title=c;d.appendChild(x);}}$('apply_tz').onclick=()=>send(['tz_offset_h','tz_label']);
 {const LS=window.localStorage||{};$('p_oc').value=LS.rl_oc||'#000000';$('p_ov').checked=LS.rl_ov!=='0';
  $('p_bx').checked=LS.rl_bx!=='0';$('p_bp').value=LS.rl_bp||'side';
  $('p_oc').oninput=()=>LS.rl_oc=$('p_oc').value;$('p_ov').onchange=()=>LS.rl_ov=$('p_ov').checked?'1':'0';
@@ -326,7 +503,11 @@ ed.onpointerup=()=>{if(!drag||!drag.w||drag.w<4||drag.h<4){drag=null;return;}con
   DIRTY.add('boxes');BOXES.push({id:'b'+i,label:'',x:d.x,y:d.y,w:d.w,h:d.h,corner:'auto',zoom:1});listBoxes();msg('Data box added - press Save data boxes');}}
  drawEd();};
 async function load(){try{const r=await fetch(location.origin+'/api/settings');const j=await r.json();
- $('warn').style.display=j.auth?'none':'block';show(j.settings);const s=j.serial;
+ $('warn').style.display=j.auth?'none':'block';show(j.settings);swatches(j.settings.png_palette);
+ try{const st=await (await fetch(location.origin+'/status')).json();
+  $('sizes').textContent=' Frame size: JPEG '+st.jpeg_kb+' KB'+(st.png_kb!=null?' | PNG '+st.png_kb+' KB ('+
+   Math.round(100*st.png_kb/Math.max(st.jpeg_kb,0.1))+'% of JPEG)':'');}catch(e){}
+ const s=j.serial;
  $('ss').textContent=!s.available?'pyserial is not installed on the radar PC.':
   'Status: '+(s.enabled?(s.connected?'connected':'NOT connected'):'disabled')+' | '+s.sentences+' sentences ('+s.bad_checksum+
   ' bad checksum) | '+s.rate+'/s | last '+(s.age_s<0?'-':s.age_s+'s ago')+'\nTypes: '+(s.types.join(' ')||'-')+
@@ -346,6 +527,12 @@ h2{font-size:15px;color:#8d8;margin:18px 0 6px;border-bottom:1px solid #244}
 .card{display:flex;gap:16px;align-items:center;background:#101a12;border:1px solid #244;border-radius:6px;padding:12px;flex-wrap:wrap}
 .card img{width:140px;height:140px;border-radius:6px;object-fit:cover;background:#333}
 .card table td{padding:2px 8px 2px 0;vertical-align:top}.k{color:#8a8}.note{color:#8a8;font-size:13px}"""
+
+
+def denied_page(msg):
+    return _page("RadarLink - not allowed", "body{font-family:Segoe UI,Arial,sans-serif;background:#0b1622;color:#cde;padding:30px}"
+                 "a{color:#7cf}", f"<h2>Not allowed</h2><p>{E(msg)}</p><p>Ask the RadarLink administrator "
+                 f"(at the radar PC) if you need it.</p><p>{_NAV}</p>")
 
 
 def about_page():
@@ -404,3 +591,108 @@ load();setInterval(load,2000);"""
 
 def control():
     return _page("RadarLink control", CTL_CSS, CTL_BODY, CTL_JS)
+
+
+# ------------------------------------------------------------------ playback
+PB_CSS = """
+body{margin:0;background:#000;color:#cfe;font-family:sans-serif;font-size:15px}
+a{color:#9cf}#hd{padding:6px;font-size:14px;text-align:center}.dim{color:#585}
+#st{font-size:13px;color:#aca;text-align:center;padding:2px 6px}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;padding:4px}
+button,select{font-size:16px;background:#122;color:#dfd;border:1px solid #355;border-radius:6px;padding:6px 10px;
+ min-height:40px;cursor:pointer}button.p{background:#1a4d2a}button:disabled{opacity:.4}
+#tm{font-family:monospace;font-size:16px;color:#fff;min-width:210px}
+#sl{width:min(96vw,1000px);height:28px}
+#wrap{position:relative;display:inline-block;line-height:0}#pw{text-align:center}
+#pic{display:block;max-width:100vw;max-height:66vh;background:#000}
+#ov{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#ex{max-width:1000px;margin:6px auto;padding:6px;border-top:1px solid #244}
+#msg{text-align:center;min-height:18px;font-size:14px}.note{color:#8a8;font-size:13px}
+#none{display:none;text-align:center;padding:40px;color:#aca}"""
+
+PB_BODY = f"""
+<div id="hd"><b>RadarLink playback</b> <span class="dim">by {E(about.DESIGNER)}</span> &middot; {_NAV}</div>
+<div id="st"></div>
+<div class="bar"><select id="day" title="Day"></select>
+<button id="first" title="First picture of the day">&#9198;</button><button id="prev" title="Previous (left arrow)">&#9664;</button>
+<button class="p" id="play" title="Play / pause (space)">&#9654; Play</button>
+<button id="next" title="Next (right arrow)">&#9654;</button><button id="last" title="Latest picture">&#9197;</button>
+<select id="spd" title="Playback speed"><option value="1">1 picture/s</option><option value="2" selected>2 pictures/s</option>
+<option value="5">5 pictures/s</option><option value="10">10 pictures/s</option></select>
+<span id="tm"></span></div>
+<div class="bar"><input type="range" id="sl" min="0" max="0" value="0"></div>
+<div id="none">Nothing recorded yet. Recording starts when RadarLink is streaming
+(turn it on in the RadarLink window, Recording tab).</div>
+<div id="pw"><div id="wrap"><img id="pic" alt="recorded radar picture">
+<svg id="ov" xmlns="http://www.w3.org/2000/svg"><g id="tg"></g></svg></div></div>
+<div id="ex"><div class="bar"><b>Export</b>
+<button id="seta">Set start</button><span id="a" class="note">-</span>
+<button id="setb">Set end</button><span id="b" class="note">-</span>
+<select id="fmt"><option value="mp4">MP4 video</option><option value="gif">GIF animation</option></select>
+<select id="fps"><option value="2">2 pictures/s</option><option value="5" selected>5 pictures/s</option>
+<option value="10">10 pictures/s</option></select>
+<button class="p" id="exp">Export clip</button><button id="save">Save this picture</button></div>
+<div id="msg"></div>
+<div class="note" style="text-align:center">Saved pictures and clips carry the RadarLink credit and the time.
+Recorded pictures are what was sent (capture area applied).</div></div>"""
+
+PB_JS = r"""
+const $=id=>document.getElementById(id), SVG='http://www.w3.org/2000/svg';
+let DAYS=[],T=[],i=0,playing=false,tmr=null,A=null,B=null,loading=false;
+function msg(t,bad){const m=$('msg');m.textContent=t;m.style.color=bad?'#f88':'#cfc';}
+async function J(u){const r=await fetch(location.origin+u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j;}
+function gb(b){return (b/1073741824).toFixed(2);}
+function status(s){$('st').textContent=(s.on?'Recording ON':'Recording OFF')+' - one picture every '+s.interval+' s | '+
+ s.count+' pictures | '+gb(s.bytes)+' of '+gb(s.max_bytes)+' GB ('+s.used_pct+'%)'+
+ (s.oldest_local?' | from '+s.oldest_local+' to '+s.newest_local+' '+s.tz_label:'')+
+ (s.covers_days?' | the limit holds about '+s.covers_days+' days at this rate':'')+(s.error?' | '+s.error:'');}
+async function loadDays(keep){const j=await J('/api/rec/days');status(j.status);DAYS=j.days;const d=$('day'),cur=d.value;
+ d.replaceChildren();for(const x of DAYS){const o=document.createElement('option');o.value=x.day;o.textContent=x.day+' ('+x.count+')';d.appendChild(o);}
+ $('none').style.display=DAYS.length?'none':'block';$('pw').style.display=DAYS.length?'':'none';
+ if(!DAYS.length)return;d.value=keep&&DAYS.some(x=>x.day===cur)?cur:DAYS[DAYS.length-1].day;}
+async function loadDay(toEnd){const j=await J('/api/rec/list?day='+$('day').value);const atEnd=i>=T.length-1;T=j.times;
+ $('sl').max=Math.max(0,T.length-1);if(toEnd||atEnd)i=T.length-1;i=Math.min(i,T.length-1);show();}
+function show(){if(!T.length)return;$('sl').value=i;const t=T[i];loading=true;$('pic').src='/rec/frame?t='+t;
+ J('/api/rec/meta?t='+t).then(m=>{$('tm').textContent=m.local;draw(m);}).catch(()=>{});}
+function draw(m){const g=$('tg');g.replaceChildren();$('ov').setAttribute('viewBox','0 0 '+(m.w||1)+' '+(m.h||1));
+ const s=(m.w||800)/800,col={normal:'#4f4',danger:'#f33',stale:'#aaa'};
+ for(const p of m.points||[]){const c=col[p.style]||'#4f4';
+  const e=(t,a)=>{const x=document.createElementNS(SVG,t);for(const k in a)x.setAttribute(k,a[k]);g.appendChild(x);return x;};
+  e('circle',{cx:p.x,cy:p.y,r:Math.max(5,7*s),fill:'none',stroke:c,'stroke-width':1.6*s});
+  if(p.vx!==p.x||p.vy!==p.y)e('line',{x1:p.x,y1:p.y,x2:p.vx,y2:p.vy,stroke:c,'stroke-width':1.6*s});
+  const tx=e('text',{x:p.x+9*s,y:p.y-6*s,fill:c,'font-size':12*s,'font-family':'sans-serif'});tx.textContent=(p.num+' '+(p.name||'')).trim();}
+ for(const t of m.tracks||[]){const c=t.state!=='tracking'?'#fc3':t.danger?'#f33':'#3cf',r=Math.max(6,8*s);
+  const e=(tg,a)=>{const x=document.createElementNS(SVG,tg);for(const k in a)x.setAttribute(k,a[k]);g.appendChild(x);return x;};
+  e('path',{d:`M${t.x} ${t.y-r}L${t.x+r} ${t.y}L${t.x} ${t.y+r}L${t.x-r} ${t.y}Z`,fill:'none',stroke:c,'stroke-width':1.8*s});
+  if(t.vx!==t.x||t.vy!==t.y)e('line',{x1:t.x,y1:t.y,x2:t.vx,y2:t.vy,stroke:c,'stroke-width':1.6*s});
+  const tx=e('text',{x:t.x+r+3*s,y:t.y-r,fill:c,'font-size':13*s,'font-family':'sans-serif'});
+  tx.textContent=t.name+(t.state!=='tracking'?' ('+t.state.toUpperCase()+')':'');}}
+$('pic').onload=$('pic').onerror=()=>{loading=false;if(playing){clearTimeout(tmr);tmr=setTimeout(step,1000/Number($('spd').value));}};
+function step(){if(i<T.length-1){i++;show();}else play(false);}
+function play(on){playing=on;$('play').innerHTML=on?'&#10074;&#10074; Pause':'&#9654; Play';clearTimeout(tmr);
+ if(on){if(i>=T.length-1)i=0;show();}}
+$('play').onclick=()=>play(!playing);
+$('prev').onclick=()=>{play(false);if(i>0){i--;show();}};$('next').onclick=()=>{play(false);if(i<T.length-1){i++;show();}};
+$('first').onclick=()=>{play(false);i=0;show();};$('last').onclick=()=>{play(false);i=T.length-1;show();};
+$('sl').oninput=()=>{play(false);i=Number($('sl').value);show();};
+$('day').onchange=()=>{play(false);i=0;loadDay(false);};
+document.addEventListener('keydown',e=>{if(e.target.tagName==='SELECT')return;
+ if(e.key==='ArrowLeft')$('prev').onclick();else if(e.key==='ArrowRight')$('next').onclick();
+ else if(e.key===' '){e.preventDefault();play(!playing);}});
+function lbl(t){return t?$('tm').textContent:'-';}
+$('seta').onclick=()=>{A=T[i];$('a').textContent=lbl(A);};$('setb').onclick=()=>{B=T[i];$('b').textContent=lbl(B);};
+$('save').onclick=()=>{if(T.length)location.href='/rec/frame?credit=1&t='+T[i];};
+$('exp').onclick=async()=>{if(A==null||B==null){msg('Set the start and the end first (move to a picture, then press Set start / Set end)',true);return;}
+ const n=T.filter(t=>t>=Math.min(A,B)&&t<=Math.max(A,B)).length;msg('Exporting '+n+' pictures, please wait...');$('exp').disabled=true;
+ try{const r=await fetch(location.origin+`/rec/export?from=${A}&to=${B}&fmt=${$('fmt').value}&fps=${$('fps').value}`);
+  if(!r.ok)throw new Error((await r.json()).error);const blob=await r.blob();
+  const name=(r.headers.get('Content-Disposition')||'').match(/filename="([^"]+)"/);
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name?name[1]:'radar_clip';document.body.appendChild(a);a.click();
+  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000);msg('Exported '+(blob.size/1048576).toFixed(1)+' MB');}
+ catch(e){msg('Export failed: '+e.message,true);}finally{$('exp').disabled=false;}};
+(async()=>{try{await loadDays(false);if(DAYS.length)await loadDay(true);}catch(e){msg('Cannot read the recordings: '+e.message,true);}})();
+setInterval(async()=>{if(playing)return;try{await loadDays(true);if(DAYS.length)await loadDay(false);}catch(e){}},30000);"""
+
+
+def playback():
+    return _page("RadarLink playback", PB_CSS, PB_BODY, PB_JS)

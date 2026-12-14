@@ -8,7 +8,13 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
   /                  live web viewer (overlay, data boxes, outside colour)
   /stream            MJPEG live stream (browser, VLC, OpenCV); ?clean=1 = no timestamp/overlay burn-in
                      every part carries X-Timestamp (unix) and X-Capture-UTC headers
-  /snapshot          latest JPEG (?raw=1 = full capture picture, for the area editor)
+  /stream?fmt=png    few-colour PNG stream (web live view; see radarlink_palette.py)
+  /snapshot          latest picture with the credit strip (?clean=1, ?fmt=png;
+                     ?raw=1 = full capture picture without credit, for the area editor)
+  /playback          recording playback page      /api/rec/status, /api/rec/days, /api/rec/list?day=
+  /api/rec/meta?t=   targets etc. stored with a recorded picture
+  /rec/frame?t=      recorded picture (&credit=1 = with credit strip, as a download)
+  /rec/export?from=&to=&fmt=mp4|gif&fps=   clip of recorded pictures with the credit strip
   /status            JSON status
   /settings          web settings page          /api/settings (GET / POST JSON)
   /about             about & help page          /about/photo.png
@@ -16,22 +22,35 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
   /api/site          site + picture geometry for OceanEye (JSON)
   /api/overlay       targets projected onto the picture + geometry (JSON)
   /api/boxes, /box/<id>.png   data boxes, re-sent only when they change
+  /oe/v1/...         OceanEye interface (versioned; access key required) - see radarlink_oceaneye.py
+                     and docs/oceaneye_api.md
+  /api/tracks        manual tracks (GET; alarms only if sending them to OceanEye is on)
+                     POST {action: add|move|edit|confirm|drop|silence, ...} - logged-in operators only
   /api/targets, /api/nmea, /nmea/raw   radar serial data (radarlink_serial.py)
 """
-import argparse, base64, datetime, json, os, socket, sys, threading, time
+import argparse, datetime, json, os, socket, ssl, sys, threading, time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
+import numpy as np
 
 import radarlink_about as about
+import radarlink_accounts as racc
 import radarlink_control as rctl
+import radarlink_oceaneye as roe
 import radarlink_overlay as ov
+import radarlink_palette as rpal
+import radarlink_record as rrec
+import radarlink_relay as rrel
+import radarlink_release as rrelease
 import radarlink_serial as rser
+import radarlink_tls as rtls
+import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 import radarlink_web as web
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))  # exe: its own folder
 
 
 def utc_iso(t):
@@ -60,12 +79,15 @@ class Grabber(threading.Thread):
         self.fps = 0.0
         self.frame = None          # latest processed frame (for local preview)
         self.clean_frame = None    # latest sent picture without burn-in (virtual camera "sent")
+        self.png = None            # latest few-colour PNG (when enabled)
+        self._pal = None           # (palette list, Palette)
         self.raw = None            # latest full capture frame (area editor, virtual camera)
         self.raw_time = 0.0
         self.out_size = (0, 0)
         self.resolution = (0, 0)
         self.boxes = ov.BoxWatcher()
         self.hub = None            # SerialHub, for overlay burn-in and RSD
+        self.tracker = None        # manual tracks (radarlink_tracks.Tracker)
         self.stop_event = threading.Event()
         self.reopen_event = threading.Event()   # set to re-open the device with new settings
 
@@ -118,11 +140,33 @@ class Grabber(threading.Thread):
             if a.burn_overlay and self.hub:
                 targets, own = self.hub.state.snapshot_targets()
                 ov.draw_overlay(burned, targets, own, self.geometry(), a)
+            if a.burn_overlay and self.tracker:
+                rtrk.draw_tracks(burned, self.track_list())
         return out, burned
+
+    def track_list(self):
+        """Manual tracks with bearing, distance, course, speed, CPA and position."""
+        if not self.tracker:
+            return []
+        own = self.hub.state.snapshot_targets()[1] if self.hub else {}
+        return self.tracker.snapshot(own=own, site=(self.a.site_lat, self.a.site_lon))[0]
+
+    def palette(self, frame):
+        """Palette for the PNG picture; learned from the picture when empty (first use / re-learn)."""
+        a = self.a
+        if not a.png_palette:
+            a.png_palette = rpal.Palette(rpal.learn(frame, a.png_colours)).hex()
+            print(f"[+] Learned {len(a.png_palette)} picture colours for PNG")
+            try:
+                save_config(a)
+            except OSError:
+                pass
+        if self._pal is None or self._pal[0] != a.png_palette:
+            self._pal = (list(a.png_palette), rpal.Palette(rpal.from_hex(a.png_palette)))
+        return self._pal[1]
 
     def run(self):
         interval = 1.0 / self.a.fps
-        last_save = 0.0
         while not self.stop_event.is_set():
             self.reopen_event.clear()
             cap = self.open()
@@ -165,12 +209,18 @@ class Grabber(threading.Thread):
                 if not ok:
                     continue
                 data = buf.tobytes()
+                png = None
+                if self.a.png_on:
+                    try:
+                        png = self.palette(out).png(out)
+                    except (ValueError, cv2.error) as e:
+                        print(f"[!] PNG error: {e}")
                 clean = data
                 if burned is not None:
                     ok2, buf2 = cv2.imencode(".jpg", out, q)
                     clean = buf2.tobytes() if ok2 else data
                 with self.cond:
-                    self.jpeg, self.clean_jpeg = data, clean
+                    self.jpeg, self.clean_jpeg, self.png = data, clean, png
                     self.frame = burned if burned is not None else out
                     self.clean_frame = out
                     self.frame_id += 1
@@ -179,25 +229,18 @@ class Grabber(threading.Thread):
                     self.last_frame_time = now
                     t_prev = now
                     self.cond.notify_all()
-                if self.a.save_dir and now - last_save >= self.a.save_every:
-                    last_save = now
-                    self.save(data)
             cap.release()
             self.connected = False
             if not self.reopen_event.is_set():
                 self.stop_event.wait(1)
 
-    def save(self, data):
-        d = datetime.datetime.now(datetime.timezone.utc)
-        folder = os.path.join(self.a.save_dir, d.strftime("%Y-%m-%d"))
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, d.strftime("radar_%H%M%S.jpg")), "wb") as f:
-            f.write(data)
-
-    def wait_frame(self, last_id, timeout=5.0, clean=False):
+    def wait_frame(self, last_id, timeout=5.0, clean=False, png=False):
+        """Latest picture: PNG if asked and available (else the clean JPEG), clean or burned JPEG."""
         with self.cond:
             self.cond.wait_for(lambda: self.frame_id != last_id, timeout=timeout)
-            return self.frame_id, (self.clean_jpeg if clean else self.jpeg), self.last_frame_time
+            if png and self.png is not None:
+                return self.frame_id, self.png, self.last_frame_time
+            return self.frame_id, (self.clean_jpeg if clean or png else self.jpeg), self.last_frame_time
 
 
 def effective_geometry(a, hub, out_w, out_h):
@@ -233,6 +276,12 @@ SPEC = {
     "vector_min": (float, 0, 60, "live"), "cpa_nm": (float, 0, 20, "live"),
     "tcpa_min": (float, 0, 120, "live"), "labels": (bool, None, None, "live"),
     "burn_overlay": (bool, None, None, "live"), "burn_boxes": (bool, None, None, "live"),
+    "png_on": (bool, None, None, "live"), "png_colours": (int, 2, 64, "live"),
+    "png_palette": (list, rpal.validate_palette, None, "live"),
+    "rec_on": (bool, None, None, "live"), "rec_interval": (int, 10, 60, "live"),
+    "rec_max_gb": (float, 0.5, 2000, "live"),
+    "trk_min_sat": (int, 0, 255, "live"), "trk_min_val": (int, 0, 255, "live"),
+    "trk_max_kn": (float, 5, 200, "live"), "alarms_to_oceaneye": (bool, None, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
     "serial_on": (bool, None, None, "serial"), "serial_port": (str, None, None, "serial"),
@@ -244,9 +293,15 @@ DEFAULTS = {
     "range_nm": 6.0, "orientation": "N", "north_corr": 0.0, "rsd_auto": True,
     "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
     "burn_overlay": False, "burn_boxes": False,
+    "png_on": False, "png_colours": 16, "png_palette": [],
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
     "tz_offset_h": 5.5, "tz_label": "SLST",
+    "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": None,
+    "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "alarms_to_oceaneye": False, "tracks_path": None,
+    "oe_on": True, "oe_keys": [], "site_id": None,
+    "users": [], "https_on": False, "cert_path": None, "key_path": None,
+    "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     # virtual camera (window only)
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     # remote control (window only, never changed from the web)
@@ -273,6 +328,28 @@ def init_args(a):
     if not hasattr(a, "serial_on"):
         a.serial_on = bool(a.serial_port)
     a.boxes = ov.validate_boxes(a.boxes or [])
+    if not a.rec_dir:
+        a.rec_dir = os.path.join(HERE, "recordings")
+    if not a.tracks_path:
+        a.tracks_path = os.path.join(HERE, "tracks.json")
+    if not a.site_id:
+        a.site_id = roe.new_site_id()
+    try:
+        a.users = racc.validate_users(a.users or [])
+    except ValueError as e:
+        print(f"[!] {e} - user list ignored, login is OFF")
+        a.users = []
+    if not a.users and getattr(a, "user", None):                 # --user/--password on the command line
+        a.users = [racc.make_user(a.user, a.password or "", "admin")]
+    if not a.cert_path:
+        a.cert_path = os.path.join(HERE, "certs", "radarlink.crt")
+    if not a.key_path:
+        a.key_path = os.path.join(HERE, "certs", "radarlink.key")
+    try:
+        a.oe_keys = roe.validate_keys(a.oe_keys or [])
+    except ValueError as e:
+        print(f"[!] {e} - OceanEye keys ignored")
+        a.oe_keys = []
     return a
 
 
@@ -289,7 +366,11 @@ def current_settings(a):
             "rsd_auto": bool(a.rsd_auto), "vector_min": a.vector_min, "cpa_nm": a.cpa_nm,
             "tcpa_min": a.tcpa_min, "labels": bool(a.labels),
             "burn_overlay": bool(a.burn_overlay), "burn_boxes": bool(a.burn_boxes),
-            "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon,
+            "png_on": bool(a.png_on), "png_colours": a.png_colours, "png_palette": a.png_palette,
+            "rec_on": bool(a.rec_on), "rec_interval": a.rec_interval, "rec_max_gb": a.rec_max_gb,
+            "trk_min_sat": a.trk_min_sat, "trk_min_val": a.trk_min_val, "trk_max_kn": a.trk_max_kn,
+            "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
+            "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
             "serial_baud": a.serial_baud}
 
@@ -334,7 +415,12 @@ def apply_settings(a, grabber, hub, stats, updates):
                 raise ValueError(f"'{k}' must be one of {', '.join(lo)}")
         elif typ in (int, float) and not lo <= v <= hi:
             raise ValueError(f"'{k}' must be between {lo} and {hi}")
+        if k == "rec_interval" and v not in rrec.INTERVALS:
+            raise ValueError("'rec_interval' must be 10, 30 or 60 seconds")
         clean[k] = v
+    picture_keys = ("png_colours", "device", "width", "height", "area_mode")
+    if "png_palette" not in clean and any(k in clean and clean[k] != getattr(a, k) for k in picture_keys):
+        clean["png_palette"] = []        # different picture or number of colours: learn the colours again
     effects = set()
     for k, v in clean.items():
         if k in ("crop_x", "crop_y", "crop_w", "crop_h"):
@@ -364,28 +450,84 @@ def site_info(a, g, hub, stats):
                       "utc": utc_iso(g.last_frame_time) if g.last_frame_time else None},
             "area_mode": a.area_mode, "outside": "black = no data",
             "geometry": g.geometry() if w else None,
-            "serial": hub.status() if hub else {"enabled": False}}
+            "serial": hub.status() if hub else {"enabled": False},
+            "relay": stats["relay"].status() if stats.get("relay") else None,
+            "program": rrelease.summary(rrelease.LAST_CHECK) if rrelease.LAST_CHECK else None,
+            "tracks": "/api/tracks", "oceaneye_api": roe.PREFIX + "/info", "site_id": a.site_id,
+            "recording": dict(stats["recorder"].status(), api={
+                "days": "/api/rec/days", "list": "/api/rec/list?day=YYYY-MM-DD", "meta": "/api/rec/meta?t=",
+                "frame": "/rec/frame?t=", "export": "/rec/export?from=&to=&fmt=mp4|gif&fps="})
+            if stats.get("recorder") else None}
 
 
 def make_handler(grabber, args, stats):
-    auth_token = None
-    if args.user:
-        auth_token = "Basic " + base64.b64encode(f"{args.user}:{args.password}".encode()).decode()
+    accounts = stats.setdefault("accounts", racc.Authenticator(lambda: args.users))
+    OPEN = {"name": "", "role": "admin", "open": True}       # login off: as before, anyone may do anything
+                                                             # except tracks and remote control
 
     class H(BaseHTTPRequestHandler):
         server_version = f"RadarLink/{about.VERSION}"
+        timeout = 60                                         # drop connections that stall (e.g. half-done HTTPS)
+        who = OPEN
+
+        def handle(self):
+            try:
+                super().handle()
+            except (ssl.SSLError, ConnectionError, TimeoutError, OSError):
+                pass                                         # e.g. plain http:// sent to the HTTPS port
 
         def log_message(self, fmt, *a):
             if args.verbose:
                 super().log_message(fmt, *a)
 
         def check_auth(self):
-            if auth_token and self.headers.get("Authorization") != auth_token:
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="RadarLink"')
-                self.end_headers()
+            self.who = OPEN
+            if not args.users:
+                return True
+            user, why = accounts.login(self.headers.get("Authorization"), self.client_address[0])
+            if user:
+                self.who = user
+                return True
+            if why == "locked":
+                self.send_json({"error": "Too many wrong passwords from this address - wait 5 minutes"}, 429)
                 return False
-            return True
+            body = b"Login needed"
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="RadarLink", charset="UTF-8"')
+            self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+            return False
+
+        def need(self, role, page=False):
+            """True if the signed-in user has this role; otherwise answers 403."""
+            if racc.allowed(self.who["role"], role):
+                return True
+            msg = f"Your account '{self.who['name']}' ({self.who['role']}) cannot do this - it needs the {role} role."
+            if page:
+                self.send_body(web.denied_page(msg), "text/html; charset=utf-8", 403)
+            else:
+                self.send_json({"error": msg}, 403)
+            return False
+
+        def operator(self):
+            return bool(args.users) and racc.allowed(self.who["role"], "operator")
+
+        def end_headers(self):
+            if getattr(self, "_cors", False):            # OceanEye may be a web page on another address
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "X-Timestamp, X-Capture-UTC")
+            super().end_headers()
+
+        def do_OPTIONS(self):
+            if urllib.parse.urlsplit(self.path).path.startswith("/oe/"):
+                self._cors = True
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "X-RadarLink-Key, Authorization")
+                self.send_header("Access-Control-Max-Age", "600")
+                self.end_headers()
+            else:
+                self.send_error(405)
 
         def send_body(self, body, ctype, code=200, cache="no-cache"):
             if isinstance(body, str):
@@ -417,7 +559,7 @@ def make_handler(grabber, args, stats):
             if not self.check_auth():
                 return
             path = urllib.parse.urlsplit(self.path).path
-            if path not in ("/api/settings", "/api/control"):
+            if path not in ("/api/settings", "/api/control", "/api/palette/learn", "/api/tracks"):
                 self.send_error(404); return
             try:
                 data = self.read_json()
@@ -425,6 +567,14 @@ def make_handler(grabber, args, stats):
                 self.send_json({"error": str(e)}, 415); return
             except ValueError as e:
                 self.send_json({"error": str(e)}, 400); return
+            if path == "/api/tracks":
+                self.post_tracks(data); return
+            if path in ("/api/settings", "/api/palette/learn") and not self.need("admin"):
+                return
+            if path == "/api/palette/learn":
+                args.png_palette = []                        # learned again from the next frame
+                stats["version"] = stats.get("version", 0) + 1
+                self.send_json({"ok": True}); return
             if path == "/api/settings":
                 try:
                     effects = apply_settings(args, grabber, stats.get("hub"), stats, data)
@@ -434,27 +584,63 @@ def make_handler(grabber, args, stats):
             else:
                 self.post_control(data)
 
+        def post_tracks(self, data):
+            trk = grabber.tracker
+            if not trk:
+                self.send_json({"error": "Tracking is not available"}, 404); return
+            if not args.users:
+                self.send_json({"error": "Only logged-in operators can change tracks - turn on "
+                                         "'Require login' in the RadarLink window"}, 403); return
+            if not self.need("operator"):
+                return
+            who = f"{self.who['name']}@{self.client_address[0].removeprefix('::ffff:')}"
+            act = data.get("action")
+            try:
+                num = lambda k: float(data[k])
+                if act == "add":
+                    tid = trk.add(num("x"), num("y"), data.get("name", ""), data.get("note", ""), who)
+                    self.send_json({"ok": True, "id": tid}); return
+                if act == "move":
+                    trk.move(str(data.get("id")), num("x"), num("y"), who)
+                elif act == "edit":
+                    trk.edit(str(data.get("id")), data.get("name"), data.get("note"), who)
+                elif act == "confirm":
+                    trk.confirm(str(data.get("id")), who)
+                elif act == "drop":
+                    trk.drop(str(data.get("id")), who)
+                elif act == "silence":
+                    trk.silence(who)
+                else:
+                    raise ValueError("Unknown action")
+            except (KeyError, TypeError):
+                self.send_json({"error": "Missing or invalid x / y"}, 400); return
+            except ValueError as e:
+                self.send_json({"error": str(e)}, 400); return
+            self.send_json({"ok": True})
+
         def post_control(self, data):
             ctl = stats.get("control")
-            if not auth_token:
+            if not args.users:
                 self.send_json({"error": "Remote control needs the login to be turned on at the radar PC"}, 403); return
+            if not self.need("operator"):
+                return
             if not ctl or not ctl.is_open:
                 self.send_json({"error": "Control port is not open on the radar PC"}, 409); return
             if not args.control_password:
                 self.send_json({"error": "No control password is set on the radar PC"}, 403); return
             client = self.client_address[0]
             if not rctl.check_password(data.get("password", ""), args.control_password):
-                ctl.refused(client, args.user, data.get("command", ""), "wrong control password")
+                ctl.refused(client, self.who['name'], data.get("command", ""), "wrong control password")
                 time.sleep(1)                                   # slow down guessing
                 self.send_json({"error": "Wrong control password"}, 403); return
             try:
                 payload = ctl.send_remote(str(data.get("command", "")), args.control_commands,
-                                          client, args.user, args.control_idle_min)
+                                          client, self.who['name'], args.control_idle_min)
             except PermissionError as e:
-                ctl.refused(client, args.user, data.get("command", ""), str(e))
+                ctl.refused(client, self.who['name'], data.get("command", ""), str(e))
                 self.send_json({"error": str(e)}, 403); return
             except ValueError as e:
-                ctl.refused(client, args.user, data.get("command", ""), str(e))
+                ctl.refused(client, self.who['name'], data.get("command", ""), str(e))
                 self.send_json({"error": str(e)}, 400); return
             except RuntimeError as e:
                 self.send_json({"error": str(e)}, 502); return
@@ -462,32 +648,48 @@ def make_handler(grabber, args, stats):
 
         # ---- GET
         def do_GET(self):
-            if not self.check_auth():
-                return
             u = urllib.parse.urlsplit(self.path)
             path, q = u.path, urllib.parse.parse_qs(u.query)
+            if path.startswith("/oe/"):
+                self.oceaneye(path, q); return
+            if not self.check_auth():
+                return
             hub = stats.get("hub")
             if path == "/":
                 self.send_body(web.viewer(), "text/html; charset=utf-8")
             elif path == "/settings":
-                self.send_body(web.settings(), "text/html; charset=utf-8")
+                if self.need("admin", page=True):
+                    self.send_body(web.settings(), "text/html; charset=utf-8")
             elif path == "/about":
                 self.send_body(web.about_page(), "text/html; charset=utf-8")
             elif path == "/about/photo.png":
                 self.send_body(about.photo_png(), "image/png", cache="max-age=3600")
             elif path == "/control":
-                self.send_body(web.control(), "text/html; charset=utf-8")
+                if self.need("operator", page=True):
+                    self.send_body(web.control(), "text/html; charset=utf-8")
+            elif path == "/api/me":
+                self.send_json({"login": bool(args.users), "name": self.who["name"], "role": self.who["role"],
+                                "https": bool(getattr(self.server, "https", False)),
+                                "roles": list(racc.ROLES)})
+            elif path == "/playback":
+                self.send_body(web.playback(), "text/html; charset=utf-8")
+            elif path.startswith("/api/rec/") or path.startswith("/rec/"):
+                self.recording(path, q)
             elif path == "/api/control":
                 ctl = stats.get("control")
-                if not auth_token:
+                if not args.users:
                     self.send_json({"error": "Remote control needs the login to be turned on at the radar PC"}, 403); return
+                if not self.need("operator"):
+                    return
                 st = ctl.status(args.control_idle_min) if ctl else {"open": False, "remote_enabled": False,
                                                                      "rx": [], "log": [], "error": ""}
                 st["commands"] = [c["name"] for c in args.control_commands]
                 self.send_json(st)
             elif path == "/api/settings":
+                if not self.need("admin"):
+                    return
                 raw = grabber.raw
-                self.send_json({"settings": current_settings(args), "auth": bool(auth_token),
+                self.send_json({"settings": current_settings(args), "auth": bool(args.users),
                                 "raw_size": [raw.shape[1], raw.shape[0]] if raw is not None else None,
                                 "serial": hub.status() if hub else {"available": False}})
             elif path == "/api/site":
@@ -498,10 +700,22 @@ def make_handler(grabber, args, stats):
                 geom = grabber.geometry() if w else {"width": 1, "height": 1, "cx": 0, "cy": 0, "r": 0,
                                                      "range_nm": args.range_nm, "orientation": args.orientation,
                                                      "north_corr": args.north_corr, "range_source": "manual"}
+                trk = grabber.tracker
+                tracks, alarms = trk.snapshot(geom if w else None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
+                                "png": bool(args.png_on), "tracks": tracks, "alarms": alarms,
+                                "operator": self.operator(), "user": self.who["name"],
                                 "points": ov.project(targets, own, geom, args) if w else [],
                                 "targets": targets, "own": own,
                                 "serial": hub.status() if hub else {"enabled": False}})
+            elif path == "/api/tracks":
+                trk = grabber.tracker
+                own = hub.state.snapshot_targets()[1] if hub else {}
+                tracks, alarms = trk.snapshot(None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
+                out = {"tracks": tracks, "utc": utc_iso(time.time()), "site": args.site_name}
+                if args.alarms_to_oceaneye:
+                    out["alarms"] = alarms
+                self.send_json(out)
             elif path == "/api/boxes":
                 try:
                     since = int(q.get("since", ["0"])[0]); wait = min(float(q.get("wait", ["0"])[0]), 25)
@@ -532,15 +746,23 @@ def make_handler(grabber, args, stats):
                         self.send_error(503, "No frame yet"); return
                     ok, buf = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     self.send_body(buf.tobytes(), "image/jpeg"); return
-                _, jpg, t = grabber.wait_frame(-1, 0, clean=q.get("clean") == ["1"])
-                if not jpg:
+                want_png = q.get("fmt") == ["png"]
+                frame = grabber.clean_frame if (want_png or q.get("clean") == ["1"]) else grabber.frame
+                t = grabber.last_frame_time
+                if frame is None:
                     self.send_error(503, "No frame yet"); return
+                pic = rrec.credit(frame, local_time(t, args))      # every snapshot carries the credit
+                ok, buf = cv2.imencode(".png" if want_png else ".jpg", pic,
+                                       [] if want_png else [cv2.IMWRITE_JPEG_QUALITY, 90])
+                if not ok:
+                    self.send_error(500); return
+                body = buf.tobytes()
                 self.send_response(200)
-                self.send_header("Content-Type", "image/jpeg")
-                self.send_header("Content-Length", str(len(jpg)))
+                self.send_header("Content-Type", "image/png" if want_png else "image/jpeg")
+                self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Timestamp", f"{t:.3f}")
-                self.end_headers(); self.wfile.write(jpg)
+                self.end_headers(); self.wfile.write(body)
             elif path == "/status":
                 t = grabber.last_frame_time
                 self.send_json({
@@ -548,14 +770,16 @@ def make_handler(grabber, args, stats):
                     "age_s": time.time() - t if t else -1, "clients": stats["clients"],
                     "utc": utc_iso(t)[11:19] + " UTC" if t else "", "frame_time": t,
                     "local": local_time(t, args) if t else "",
+                    "jpeg_kb": round(len(grabber.clean_jpeg or b"") / 1024, 1),
+                    "png_kb": round(len(grabber.png) / 1024, 1) if grabber.png else None,
                     "width": grabber.out_size[0], "height": grabber.out_size[1],
                 })
             elif path == "/stream":
-                self.stream(clean=q.get("clean") == ["1"])
+                self.stream(clean=q.get("clean") == ["1"], png=q.get("fmt") == ["png"])
             else:
                 self.send_error(404)
 
-        def stream(self, clean):
+        def stream(self, clean, png=False):
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-cache")
@@ -564,11 +788,12 @@ def make_handler(grabber, args, stats):
             last = -1
             try:
                 while not grabber.stop_event.is_set():
-                    fid, jpg, t = grabber.wait_frame(last, clean=clean)
+                    fid, jpg, t = grabber.wait_frame(last, clean=clean, png=png)
                     if jpg is None or fid == last:
                         continue
                     last = fid
-                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n")
+                    ctype = b"image/png" if jpg[:4] == b"\x89PNG" else b"image/jpeg"
+                    self.wfile.write(b"--frame\r\nContent-Type: " + ctype + b"\r\n")
                     self.wfile.write(f"Content-Length: {len(jpg)}\r\nX-Timestamp: {t:.3f}\r\n"
                                      f"X-Capture-UTC: {utc_iso(t)}\r\n\r\n".encode())
                     self.wfile.write(jpg); self.wfile.write(b"\r\n")
@@ -576,6 +801,135 @@ def make_handler(grabber, args, stats):
                 pass
             finally:
                 stats["clients"] -= 1
+
+        def recording(self, path, q):
+            rec = stats.get("recorder")
+            if not rec:
+                self.send_json({"error": "Recording is not available"}, 404); return
+            arg = lambda k, d=None: q.get(k, [d])[0]
+            try:
+                if path == "/api/rec/status":
+                    self.send_json(rec.status())
+                elif path == "/api/rec/days":
+                    self.send_json({"days": rec.days(), "status": rec.status()})
+                elif path == "/api/rec/list":
+                    self.send_json({"times": rec.day_list(arg("day", ""))})
+                elif path == "/api/rec/meta":
+                    m = rec.meta(float(arg("t")))
+                    if not m:
+                        self.send_json({"error": "Nothing recorded"}, 404); return
+                    geom = m.get("geom")
+                    m = dict(m, local=local_time(m["t"], args),
+                             points=ov.project(m.get("targets") or [], m.get("own") or {}, geom, args) if geom else [])
+                    self.send_json(m)
+                elif path == "/rec/frame":
+                    t, data = rec.picture(float(arg("t")))
+                    if not data:
+                        self.send_error(404, "Nothing recorded"); return
+                    if arg("credit") == "1":
+                        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                        data = rrec.credited_jpeg(img, local_time(t, args))
+                        name = rrec.local_dt(t, args.tz_offset_h).strftime("radar_%Y%m%d_%H%M%S.jpg")
+                        self.send_file(data, "image/jpeg", name); return
+                    self.send_body(data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg",
+                                   cache="max-age=86400")
+                elif path == "/rec/export":
+                    t0, t1 = float(arg("from")), float(arg("to"))
+                    if t1 < t0:
+                        t0, t1 = t1, t0
+                    data, mime, ext, first = rec.export(t0, t1, arg("fmt", "mp4"), float(arg("fps", "5")))
+                    name = rrec.local_dt(first, args.tz_offset_h).strftime(f"radar_%Y%m%d_%H%M%S.{ext}")
+                    self.send_file(data, mime, name)
+                else:
+                    self.send_error(404)
+            except (TypeError, ValueError) as e:
+                self.send_json({"error": str(e) or "Bad request"}, 400)
+
+        def oceaneye(self, path, q):
+            self._cors = True
+            usage, client = stats["oe_usage"], self.client_address[0]
+            if not args.oe_on:
+                self.send_json({"error": "The OceanEye interface is turned off at this site"}, 403); return
+            key = roe.check_key(args.oe_keys, roe.presented_key(self.headers, q))
+            if not key:
+                usage.refuse(client, "missing or wrong key")
+                time.sleep(0.5)                                  # slow down guessing
+                self.send_json({"error": "Missing or wrong access key"}, 401); return
+            if not (path + "/").startswith(roe.PREFIX + "/"):
+                self.send_json({"error": f"Unsupported API version - this site offers {roe.PREFIX}"}, 404); return
+            usage.used(key, client, path)
+            sub = path[len(roe.PREFIX):].rstrip("/") or "/info"
+            hub, rec = stats.get("hub"), stats.get("recorder")
+            arg = lambda k, d=None: q.get(k, [d])[0]
+            w, h = grabber.out_size
+            geometry = lambda: {"area_mode": args.area_mode, "width": w, "height": h,
+                                "geometry": grabber.geometry() if w else None}
+            try:
+                if sub == "/info":
+                    self.send_json(roe.info(args))
+                elif sub == "/health":
+                    self.send_json(roe.health(args, grabber, hub, stats, rec))
+                elif sub == "/geometry":
+                    self.send_json(geometry())
+                elif sub == "/targets":
+                    self.send_json(roe.targets(hub))
+                elif sub == "/tracks":
+                    self.send_json(roe.tracks(args, grabber, hub))
+                elif sub == "/alarms":
+                    if not args.alarms_to_oceaneye:
+                        self.send_json({"error": "Track alarms are not sent to OceanEye from this site"}, 403); return
+                    self.send_json({"alarms": roe.tracks(args, grabber, hub)["alarms"]})
+                elif sub == "/state":
+                    self.send_json({"site": roe.site(args), "health": roe.health(args, grabber, hub, stats, rec),
+                                    "geometry": geometry(), "targets": roe.targets(hub),
+                                    "tracks": roe.tracks(args, grabber, hub)})
+                elif sub == "/picture":
+                    _, data, t = grabber.wait_frame(-1, 0, clean=True, png=arg("fmt") == "png")
+                    if not data:
+                        self.send_json({"error": "No picture yet"}, 503); return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("X-Timestamp", f"{t:.3f}")
+                    self.send_header("X-Capture-UTC", utc_iso(t))
+                    self.end_headers(); self.wfile.write(data)
+                elif sub == "/stream":
+                    self.stream(clean=True, png=arg("fmt") == "png")
+                elif sub == "/recording":
+                    if not rec:
+                        self.send_json({"error": "Recording is not available"}, 404); return
+                    self.send_json({"status": rec.status(), "days": rec.days()})
+                elif sub == "/recording/list":
+                    t0, t1 = float(arg("from", "0")), float(arg("to", str(time.time())))
+                    times = rec.list(min(t0, t1), max(t0, t1)) if rec else []
+                    self.send_json({"count": len(times), "times": times[:5000], "truncated": len(times) > 5000})
+                elif sub == "/recording/meta":
+                    m = rec.meta(float(arg("t"))) if rec else None
+                    if not m:
+                        self.send_json({"error": "Nothing recorded"}, 404); return
+                    self.send_json(dict(m, time_utc=utc_iso(m["t"])))
+                elif sub == "/recording/picture":
+                    t, data = rec.picture(float(arg("t"))) if rec else (None, None)
+                    if not data:
+                        self.send_json({"error": "Nothing recorded"}, 404); return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("X-Timestamp", f"{t:.3f}")
+                    self.send_header("X-Capture-UTC", utc_iso(t))
+                    self.end_headers(); self.wfile.write(data)
+                else:
+                    self.send_json({"error": "Unknown OceanEye endpoint", "see": f"{roe.PREFIX}/info"}, 404)
+            except (TypeError, ValueError) as e:
+                self.send_json({"error": str(e) or "Bad request"}, 400)
+
+        def send_file(self, data, mime, name):
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.end_headers(); self.wfile.write(data)
 
         def nmea_raw(self, hub):
             if not hub:
@@ -624,6 +978,9 @@ class IPv6Server(ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
+ThreadingHTTPServer.request_queue_size = 128     # default 5 refuses bursts (many viewers, or via the relay)
+
+
 def make_server(host, port, handler):
     """'0.0.0.0', '::' or '' = all addresses, IPv4 + IPv6 (falls back to IPv4 only
     if IPv6 is unavailable). Any other address = listen on that address only."""
@@ -643,8 +1000,22 @@ def control_cfg(a):
     return {k: getattr(a, k) for k in CONTROL_KEYS}
 
 
+def https_context(a):
+    """SSL context for HTTPS (making a self-signed certificate the first time), or None if HTTPS is off."""
+    if not a.https_on:
+        return None
+    try:
+        if not (os.path.exists(a.cert_path) and os.path.exists(a.key_path)):
+            rtls.make_self_signed(a.cert_path, a.key_path, ips=rtls.local_addresses())
+            print(f"[+] Made a self-signed certificate: {a.cert_path}")
+        return rtls.server_context(a.cert_path, a.key_path)
+    except (OSError, ssl.SSLError, RuntimeError) as e:
+        raise ValueError(f"HTTPS could not start: {e}")
+
+
 def _setup(a):
     init_args(a)
+    ctx = https_context(a)                                # before anything starts, so a failure leaves nothing running
     g = Grabber(a)
     hub = rser.SerialHub(a.serial_port, a.serial_baud, a.nmea_port, enabled=a.serial_on).start()
     g.hub = hub
@@ -652,11 +1023,26 @@ def _setup(a):
     if a.control_on:
         ctl.open(control_cfg(a))
     cam = vcam.VirtualCam(g)
-    stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam}
+    rec = rrec.Recorder(g, a, a.rec_dir)
+    trk = rtrk.Tracker(g, a, a.tracks_path)
+    g.tracker = trk
+    stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam, "recorder": rec,
+             "tracker": trk, "started": time.time(), "oe_usage": roe.Usage()}
     srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
     srv.daemon_threads = True
-    srv.radar_hub, srv.radar_control, srv.radar_vcam = hub, ctl, cam
+    srv.https = bool(ctx)
+    if ctx:
+        # the handshake happens in each connection's own thread, so a slow client cannot hold up others
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+        stats["cert"] = rtls.cert_info(a.cert_path)
+    srv.radar_hub, srv.radar_control, srv.radar_vcam, srv.radar_recorder = hub, ctl, cam, rec
+    srv.radar_tracker = trk
+    link = rrel.SiteLink(a, a.port)                      # outward connection to the ops room relay (if on)
+    stats["relay"] = srv.radar_relay = link
     g.start()
+    rec.start()
+    trk.start()
+    link.start()
     if a.vcam_on:
         cam.start_cam()
     return g, srv, stats
@@ -674,7 +1060,8 @@ def start_server(a):
 def stop_server(g, srv):
     g.stop()
     for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
-                 getattr(srv, "radar_vcam", None)):
+                 getattr(srv, "radar_vcam", None), getattr(srv, "radar_recorder", None),
+                 getattr(srv, "radar_tracker", None), getattr(srv, "radar_relay", None)):
         if part:
             part.stop() if hasattr(part, "stop") else part.close()
     srv.shutdown()
@@ -703,8 +1090,16 @@ def main():
                    help="also output the picture as a virtual camera (needs OBS Studio + pyvirtualcam)")
     p.add_argument("--host", default="0.0.0.0", help="0.0.0.0 = all IPv4 + IPv6 addresses"); p.add_argument("--port", type=int, default=8080)
     p.add_argument("--user"); p.add_argument("--password", default="")
-    p.add_argument("--save-dir", help="folder for periodic snapshots")
-    p.add_argument("--save-every", type=float, default=60, help="seconds between saved snapshots")
+    p.add_argument("--rec-dir", "--save-dir", dest="rec_dir", help="recording folder (default: recordings)")
+    p.add_argument("--rec-interval", type=int, choices=rrec.INTERVALS, help="seconds between recorded pictures")
+    p.add_argument("--no-record", dest="rec_on", action="store_false", default=None, help="do not record")
+    p.add_argument("--https", dest="https_on", action="store_true", default=None,
+                   help="encrypt with HTTPS (a self-signed certificate is made if --cert is not given)")
+    p.add_argument("--cert", dest="cert_path", help="certificate file (PEM)")
+    p.add_argument("--relay", metavar="HOST:PORT", help="connect out to a RadarLink Relay (ops room)")
+    p.add_argument("--relay-key", dest="relay_key", help="this site's key from the relay")
+    p.add_argument("--relay-fp", dest="relay_fp", help="relay certificate fingerprint (learned if not given)")
+    p.add_argument("--key", dest="key_path", help="private key file (PEM)")
     p.add_argument("--serial", dest="serial_port", metavar="PORT",
                    help="radar NMEA serial port, e.g. COM3 (or a pyserial URL)")
     p.add_argument("--baud", dest="serial_baud", type=int, default=38400,
@@ -713,17 +1108,24 @@ def main():
     p.add_argument("--config", dest="config_path", help="JSON file to save web settings changes into")
     p.add_argument("--verbose", action="store_true")
     a = p.parse_args()
+    threading.Thread(target=rrelease.check_now, daemon=True).start()       # program files check
     print(f"{about.CREDIT}  v{about.VERSION}\n{about.COPYRIGHT_ASCII}")
     if a.list:
         list_devices(); return
     a.crop_box = list(a.crop) if a.crop else None
+    if a.relay:
+        host, _, port = a.relay.rpartition(":")
+        a.relay_on, a.relay_host, a.relay_port = True, host.strip("[]") or a.relay, int(port or 8700)
     if a.circle:
         a.circle = list(a.circle)
 
     g, srv, stats = _setup(a)
     where = "all IPv4 + IPv6 addresses" if srv.address_family == socket.AF_INET6 and a.host in ("", "0.0.0.0", "::") else a.host
-    print(f"[+] Serving on port {a.port} ({where})  (viewer: /, settings: /settings, about: /about)")
-    if not a.user:
+    print(f"[+] Serving {'HTTPS' if srv.https else 'HTTP'} on port {a.port} ({where})  "
+          f"(viewer: /, settings: /settings, about: /about)")
+    if srv.https:
+        print(f"[+] Certificate fingerprint (SHA-256): {stats['cert']['fingerprint']}")
+    if not a.users:
         print("[!] Login is OFF - anyone who can reach this port can view and change settings")
     try:
         srv.serve_forever()
