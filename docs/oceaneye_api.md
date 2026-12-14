@@ -24,6 +24,21 @@ one of these:
 
 Don't turn checking off. The fingerprint changes only when someone presses "New certificate" at the site.
 
+## Sites reached through the relay
+
+A site that cannot accept incoming connections (for example on Starlink) connects out to RadarLink Relay
+in the operations room (see [outward_connection.md](outward_connection.md)). OceanEye then reaches that site at
+
+```
+http(s)://<ops room PC>:<site port>/oe/v1/        (one port per site: 8101, 8102 …)
+```
+
+The relay passes traffic through unchanged. The same access key, the same `/oe/v1/` interface and, with
+HTTPS, the same site certificate and fingerprint apply.
+
+So OceanEye should store an address and port for each site, and identify sites by `site.id` from `info`,
+not by address.
+
 ## Access key
 
 Each OceanEye installation gets its own key. Create keys in the RadarLink window (OceanEye tab → New key…).
@@ -92,10 +107,25 @@ OceanEye draws its own.
  "recording": {"on": true, "interval": 30, "count": 1200, "bytes": 52000000, "max_bytes": 5368709120,
                "oldest": 1797027189.8, "newest": 1797068659.8, "covers_days": 35.2, "error": ""},
  "disk": {"free_gb": 120.5, "total_gb": 250.0},
+ "program": {"state": "ok", "version": "2.0.0", "error": null, "changed": 0, "checked": 1797068600.2},
  "viewers": 2, "tracks": {"count": 3, "alarms_active": 1}}
 ```
 
 `ok` is true when there is a live picture and the radar serial data is connected (if it is used).
+
+`program` (from RadarLink 2.0.0) is the result of the site's program-files check. It is `null` until the
+first check has finished, a few seconds after start-up.
+
+| `state` | Meaning |
+|---|---|
+| `ok` | The program files match the signed RadarLink release |
+| `modified` | Files were changed, added or removed, or the signature does not match; `changed` is how many. The site keeps running. |
+| `unsigned` | The installed program's signed file list is missing |
+| `source` | Running from Python source (normal during development); `version` is `null` |
+| `error` | The check could not run; see `error` |
+
+`checked` is when the check ran (Unix seconds). `version` is the RadarLink version at the site. OceanEye should show it for each site, and show a clear
+warning when `state` is `modified`.
 
 ### geometry
 
