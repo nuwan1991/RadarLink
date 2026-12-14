@@ -43,6 +43,7 @@ import radarlink_overlay as ov
 import radarlink_palette as rpal
 import radarlink_record as rrec
 import radarlink_relay as rrel
+import radarlink_release as rrelease
 import radarlink_serial as rser
 import radarlink_tls as rtls
 import radarlink_tracks as rtrk
@@ -451,6 +452,7 @@ def site_info(a, g, hub, stats):
             "geometry": g.geometry() if w else None,
             "serial": hub.status() if hub else {"enabled": False},
             "relay": stats["relay"].status() if stats.get("relay") else None,
+            "program": rrelease.summary(rrelease.LAST_CHECK) if rrelease.LAST_CHECK else None,
             "tracks": "/api/tracks", "oceaneye_api": roe.PREFIX + "/info", "site_id": a.site_id,
             "recording": dict(stats["recorder"].status(), api={
                 "days": "/api/rec/days", "list": "/api/rec/list?day=YYYY-MM-DD", "meta": "/api/rec/meta?t=",
@@ -1106,6 +1108,7 @@ def main():
     p.add_argument("--config", dest="config_path", help="JSON file to save web settings changes into")
     p.add_argument("--verbose", action="store_true")
     a = p.parse_args()
+    threading.Thread(target=rrelease.check_now, daemon=True).start()       # program files check
     print(f"{about.CREDIT}  v{about.VERSION}\n{about.COPYRIGHT_ASCII}")
     if a.list:
         list_devices(); return

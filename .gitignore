@@ -12,3 +12,5 @@ recordings/
 tracks.json
 certs/
 relay_config.json
+release/
+updates/

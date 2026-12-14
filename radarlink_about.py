@@ -8,7 +8,7 @@ import base64
 
 APP_NAME = "RadarLink"
 TAGLINE = "Radar Capture & Remote Monitoring"
-VERSION = "1.1.0"
+VERSION = "2.0.0"
 DESIGNER = "LCDR (L) WKMND Bandara"
 CREDIT = f"{APP_NAME} by {DESIGNER}"
 DESIGNED_BY = f"Designed by {DESIGNER}"

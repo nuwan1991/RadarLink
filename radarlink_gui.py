@@ -18,6 +18,7 @@ import radarlink_oceaneye as roe
 import radarlink_overlay as ov
 import radarlink_tls as rtls
 import radarlink_record as rrec
+import radarlink_release as rrelease
 import radarlink_server as rs
 import radarlink_serial as rser
 import radarlink_tracks as rtrk
@@ -172,8 +173,10 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(300, self.tick)
         Splash(self)
-        if cfg["autostart"]:
+        if cfg["autostart"] or "--start" in sys.argv:
             self.after(500, self.start)
+        rrelease.clean_leftovers()
+        threading.Thread(target=self.check_program, args=(True,), daemon=True).start()
 
     # ---------- config ----------
     def load_cfg(self):
@@ -879,6 +882,135 @@ class App(tk.Tk):
                         "This site then needs no port forwarding or firewall change. The fingerprint is learned "
                         "on the first connection; a different relay certificate is refused until you press "
                         "Forget."); r += 1
+        ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8); r += 1
+        ttk.Label(t, text=f"Program and updates  (version {about.VERSION})", font=("Segoe UI", 9, "bold")
+                  ).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        self.lbl_prog = ttk.Label(t, text="Checking the program files…", wraplength=320, justify="left")
+        self.lbl_prog.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        bf = ttk.Frame(t); bf.grid(row=r, column=0, columnspan=3, sticky="w", pady=2); r += 1
+        ttk.Button(bf, text="Check files now", command=lambda: threading.Thread(
+            target=self.check_program, daemon=True).start()).pack(side="left")
+        ttk.Button(bf, text="Install update from file…", command=self.update_from_file).pack(side="left", padx=4)
+        self.btn_undo = ttk.Button(bf, text="Undo last update", command=self.update_undo)
+        self.btn_undo.pack(side="left")
+        of = ttk.Frame(t); of.grid(row=r, column=0, columnspan=3, sticky="w", pady=2); r += 1
+        self.btn_offer = ttk.Button(of, text="Get update from ops room", command=self.update_from_relay,
+                                    state="disabled")
+        self.btn_offer.pack(side="left")
+        self.lbl_offer = ttk.Label(of, text="", foreground="#555"); self.lbl_offer.pack(side="left", padx=6)
+        self.note(t, r, "Updates are signed by the designer; RadarLink refuses any file that is not. "
+                        "Settings, users, recordings and certificates are kept. The program restarts to finish."); r += 1
+        self.prog_busy = False
+
+    # ---------- program files check and updates ----------
+    def check_program(self, first=False):
+        res = rrelease.check_now()
+        self.after(0, self.show_program, res, first)
+
+    def show_program(self, res, first=False):
+        st = res["state"]
+        col = {"ok": "#1a7f37", "source": "#555"}.get(st, "#c62828")
+        self.lbl_prog.config(text=rrelease.describe(res), foreground=col)
+        if st == "modified":
+            print("[!]", rrelease.describe(res), flush=True)
+            if first:
+                messagebox.showwarning(APP, rrelease.describe(res) + "\n\nRadarLink keeps running, but this "
+                                       "copy may have been changed. Reinstall it from the designer's installer.")
+        prev = rrelease.previous_version()
+        self.btn_undo.config(text=f"Undo last update (back to {prev})" if prev else "Undo last update",
+                             state="normal" if prev and rrelease.frozen() else "disabled")
+
+    def show_offer(self):
+        link = self.stats.get("relay") if self.g and self.stats else None
+        offer = link.offer if link and link.state == "connected" else None
+        if offer and rrelease.vtuple(offer["version"]) > rrelease.vtuple(about.VERSION):
+            self.lbl_offer.config(text=f"Ops room offers version {offer['version']} ({offer['size'] / 1e6:.0f} MB)",
+                                  foreground="#1a5")
+            self.btn_offer.config(state="normal" if not self.prog_busy else "disabled")
+        else:
+            self.lbl_offer.config(text="", foreground="#555")
+            self.btn_offer.config(state="disabled")
+
+    def _can_update(self):
+        if not rrelease.frozen():
+            messagebox.showinfo(APP, "This copy runs from the Python source. Updates are for the installed "
+                                     "program (RadarLink.exe)."); return False
+        if self.prog_busy:
+            return False
+        return True
+
+    def update_from_file(self):
+        if not self._can_update():
+            return
+        path = filedialog.askopenfilename(title="RadarLink update package",
+                                          filetypes=[("RadarLink update", "*" + rrelease.PACKAGE_EXT)])
+        if path:
+            self._run_update(lambda say: path)
+
+    def update_from_relay(self):
+        link = self.stats.get("relay") if self.g and self.stats else None
+        if not link or not link.offer or not self._can_update():
+            return
+        if not messagebox.askyesno(APP, f"Download RadarLink {link.offer['version']} from the ops room and "
+                                        "install it?"):
+            return
+        dest = os.path.join(HERE, "updates", f"RadarLink-{link.offer['version']}{rrelease.PACKAGE_EXT}")
+
+        def fetch(say):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            return link.download_update(dest, lambda got, n: say(f"Downloading… {got * 100 // n}%"))
+        self._run_update(fetch)
+
+    def _run_update(self, get_package):
+        self.prog_busy = True
+
+        def say(text):
+            self.after(0, lambda: self.lbl_prog.config(text=text, foreground="#1a5"))
+
+        def work():
+            try:
+                path = get_package(say)
+                say("Checking the signature and installing… (about a minute)")
+                old, new = rrelease.install_update(path)
+                self.after(0, self._updated, f"RadarLink {new} is installed (was {old or 'unknown'}).")
+            except (rrelease.ReleaseError, OSError, ValueError, ConnectionError) as e:
+                self.after(0, self._update_failed, str(e))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_failed(self, err):
+        self.prog_busy = False
+        messagebox.showerror(APP, f"The update was not installed:\n{err}")
+        threading.Thread(target=self.check_program, daemon=True).start()
+
+    def _updated(self, msg):
+        self.prog_busy = False
+        threading.Thread(target=self.check_program, daemon=True).start()
+        if messagebox.askyesno(APP, msg + "\n\nRestart RadarLink now to use it?" +
+                               ("\n(Streaming stops for a few seconds and starts again.)" if self.g else "")):
+            self.restart_program()
+
+    def update_undo(self):
+        prev = rrelease.previous_version()
+        if not prev or not self._can_update():
+            return
+        if not messagebox.askyesno(APP, f"Go back to RadarLink {prev}? Settings and recordings are kept."):
+            return
+        try:
+            cur, back = rrelease.undo_update()
+        except (rrelease.ReleaseError, OSError) as e:
+            messagebox.showerror(APP, str(e)); return
+        self._updated(f"RadarLink {back} is back in place (was {cur}).")
+
+    def restart_program(self):
+        was_running = bool(self.g)
+        try:
+            self.write_cfg(self.collect())
+        except (ValueError, OSError):
+            pass
+        if self.g:
+            rs.stop_server(self.g, self.srv); self.g = None
+        self.destroy()
+        rrelease.restart_program(["--start"] if was_running else [])
 
     def relay_forget(self):
         if messagebox.askyesno(APP, "Forget the relay's fingerprint? The next connection learns it again - "
@@ -1636,7 +1768,7 @@ class App(tk.Tk):
         self.show_rec()
         self.show_tracks()
         if time.time() - getattr(self, "_oe_t", 0) > 3:
-            self._oe_t = time.time(); self.show_relay()
+            self._oe_t = time.time(); self.show_relay(); self.show_offer()
             if g:
                 self.show_keys()
         if g:
@@ -1706,6 +1838,27 @@ class App(tk.Tk):
         self.destroy()
 
 
+def uninstall_dialog():
+    root = tk.Tk(); root.withdraw()
+    folder = rrelease.program_dir()
+    if not rrelease.frozen():
+        messagebox.showinfo(APP, "Uninstall applies to the installed program."); return
+    if not messagebox.askyesno(APP, f"Remove RadarLink from this PC?\n\n{folder}\n\nSettings, users, "
+                                    "recordings and certificates in that folder are kept; delete them yourself "
+                                    "if they are no longer needed."):
+        return
+    rrelease.uninstall(folder)
+    messagebox.showinfo(APP, "RadarLink has been removed.")
+
+
 if __name__ == "__main__":
     print(f"{about.CREDIT}  v{about.VERSION}\n{about.COPYRIGHT_ASCII}")
-    App().mainloop()
+    if "--check-files" in sys.argv[1:] or "--install-update" in sys.argv[1:]:
+        rrelease.helper_main(sys.argv[1:])            # short-lived helper process (see radarlink_release)
+    elif "--relay" in sys.argv[1:]:                     # the same program runs the ops room relay
+        import radarlink_relay as rrel
+        rrel.main([x for x in sys.argv[1:] if x != "--relay"])
+    elif "--uninstall" in sys.argv[1:]:
+        uninstall_dialog()
+    else:
+        App().mainloop()

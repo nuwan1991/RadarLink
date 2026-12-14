@@ -58,6 +58,7 @@ operations room; OceanEye will later connect to each site directly.
 ## 8. Security and packaging
 - Installer, HTTPS, roles (viewer / operator / admin), tamper check, update support.
 - Shipped unsigned for now (Windows will show an "unknown publisher" warning).
+  Built as `build_release.py` / `radarlink_setup.py` / `radarlink_release.py` — see docs/packaging.md.
 
 ## Still to come from the designer
 - The Furuno keyboard command format for remote control.

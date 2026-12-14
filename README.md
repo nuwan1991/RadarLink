@@ -29,6 +29,9 @@ Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture ca
 ![RadarLink window](docs/screenshot.png)
 
 ## Install (Windows, radar-side PC)
+**Easiest:** run `RadarLink-Setup-<version>.exe` (no Python needed) - see [docs/packaging.md](docs/packaging.md) for the installer, the program files check and updates.
+
+From the Python source:
 1. Install Python 3 from python.org (tick **Add Python to PATH**).
 2. Put all files in one folder, e.g. `C:\RadarLink`.
 3. Right-click `install.bat` → **Run as administrator** (installs OpenCV, opens firewall port 8080, lists capture devices).

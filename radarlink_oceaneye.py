@@ -13,6 +13,7 @@
 See docs/oceaneye_api.md.
 """
 import datetime, hashlib, hmac, secrets, shutil, time, uuid
+import radarlink_release as rrelease
 
 API_NAME = "radarlink-oceaneye"
 API_VERSION = 1
@@ -131,6 +132,7 @@ def health(a, g, hub, stats, rec):
                        "rate": ser.get("rate"), "error": ser.get("error", "")},
             "recording": rec.status() if rec else None, "disk": disk,
             "relay": {k: v for k, v in stats["relay"].status().items() if k != "fingerprint"} if stats.get("relay") else None,
+            "program": rrelease.summary(rrelease.LAST_CHECK) if rrelease.LAST_CHECK else None,
             "viewers": stats.get("clients", 0),
             "tracks": {"count": len(trk.tracks) if trk else 0,
                        "alarms_active": sum(1 for x in alarms if x["active"])}}

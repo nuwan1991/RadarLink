@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# RadarLink - Radar Capture & Remote Monitoring
+# (c) 2026 LCDR (L) WKMND Bandara. All rights reserved.
+"""Release build. Makes, in release\\:
+
+    RadarLink-Setup-<v>.exe        installer for a new PC (or to update one by hand)
+    RadarLink-<v>-update.rlu       signed update package (Install update from file…, or the ops room relay)
+    RadarLink-<v>-portable.zip     copy-and-run folder, also signed
+
+Needs:  python -m pip install pyinstaller   and the release signing key, which is kept OUTSIDE the
+repository (default %USERPROFILE%\\.radarlink\\release_signing.key). Keep a backup of that key: without
+it, installed sites cannot accept further updates and need a fresh install from a new key.
+
+    python build_release.py [--key PATH] [--skip-app]
+"""
+import argparse, os, shutil, subprocess, sys, zipfile
+
+import radarlink_about as about
+import radarlink_release as rel
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "release")
+WORK = os.path.join(HERE, "build")
+APP_DIR = os.path.join(OUT, "app", "RadarLink")
+
+
+def pyinstaller(*args):
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--workpath", WORK, "--specpath", WORK,
+           *args]
+    print(">", " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=HERE, check=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description="RadarLink release build")
+    p.add_argument("--key", default=os.path.join(os.path.expanduser("~"), ".radarlink", "release_signing.key"))
+    p.add_argument("--skip-app", action="store_true", help="reuse release\\app (only re-sign and repackage)")
+    a = p.parse_args()
+    v = about.VERSION
+    rel.load_private_key(a.key)                       # fail early if the key is missing or wrong
+    os.makedirs(OUT, exist_ok=True)
+
+    if not a.skip_app:
+        shutil.rmtree(os.path.join(OUT, "app"), ignore_errors=True)
+        pyinstaller("--windowed", "--onedir", "--name", "RadarLink",
+                    "--hidden-import", "serial.tools.list_ports", "--exclude-module", "pyvirtualcam",
+                    "--distpath", os.path.join(OUT, "app"), os.path.join(HERE, "radarlink_gui.py"))
+        shutil.copyfile(os.path.join(HERE, "LICENSE"), os.path.join(APP_DIR, "LICENSE.txt"))
+    for n in os.listdir(APP_DIR):                     # only program files go in the signed list
+        if n not in ("RadarLink.exe", "_internal", "LICENSE.txt", rel.MANIFEST, rel.SIGNATURE):
+            raise SystemExit(f"unexpected file in the program folder: {n}")
+    man = rel.sign_folder(APP_DIR, v, a.key)
+    print(f"[+] Signed {len(man['files'])} files, version {v}")
+    res = rel.check_install(APP_DIR)
+    if res["state"] != "ok":
+        raise SystemExit(f"signed folder does not check: {rel.describe(res)}")
+
+    pkg = os.path.join(OUT, f"RadarLink-{v}-update{rel.PACKAGE_EXT}")
+    rel.make_package(APP_DIR, pkg)
+    rel.open_package(pkg)
+    print(f"[+] {pkg}  ({os.path.getsize(pkg) / 1e6:.0f} MB)")
+
+    port = os.path.join(OUT, f"RadarLink-{v}-portable.zip")
+    with zipfile.ZipFile(port, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for root, _, names in os.walk(APP_DIR):
+            for n in names:
+                full = os.path.join(root, n)
+                z.write(full, os.path.join("RadarLink", os.path.relpath(full, APP_DIR)))
+    print(f"[+] {port}")
+
+    payload = os.path.join(WORK, "setup_payload")
+    shutil.rmtree(payload, ignore_errors=True); os.makedirs(payload)
+    shutil.copyfile(pkg, os.path.join(payload, "RadarLink-update.rlu"))
+    shutil.copyfile(os.path.join(HERE, "LICENSE"), os.path.join(payload, "LICENSE.txt"))
+    pyinstaller("--windowed", "--onefile", "--name", f"RadarLink-Setup-{v}", "--distpath", OUT,
+                "--add-data", f"{os.path.join(payload, 'RadarLink-update.rlu')}{os.pathsep}.",
+                "--add-data", f"{os.path.join(payload, 'LICENSE.txt')}{os.pathsep}.",
+                os.path.join(HERE, "radarlink_setup.py"))
+    print(f"[+] {os.path.join(OUT, f'RadarLink-Setup-{v}.exe')}")
+    print("\nDone. Unsigned by Windows: on first run Windows SmartScreen shows 'unknown publisher' "
+          "(More info -> Run anyway).")
+
+
+if __name__ == "__main__":
+    main()

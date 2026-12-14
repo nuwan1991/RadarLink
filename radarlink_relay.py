@@ -17,12 +17,17 @@ the site opens the connection itself, so it needs no port forwarding, firewall r
 * Everything a viewer sends is passed to the site unchanged. Site login, roles, HTTPS and OceanEye keys
   all work exactly as on the internal network.
 
+* Updates: the relay can offer a signed RadarLink update package to its sites. A site downloads it only
+  when someone at the site presses the button, and checks the designer's signature itself, so the relay
+  cannot change what is installed.
+
 Run the relay window:   python radarlink_relay.py
 Run it without window:  python radarlink_relay.py --nogui
 """
-import argparse, hashlib, hmac, json, os, secrets, socket, ssl, sys, threading, time
+import argparse, hashlib, hmac, json, os, secrets, shutil, socket, ssl, sys, threading, time
 
 import radarlink_about as about
+import radarlink_release as rrel
 import radarlink_tls as rtls
 
 PROTO = "radarlink-relay"
@@ -124,6 +129,7 @@ class SiteLink:
         self._stop = threading.Event()
         self._ctl = None
         self.lock = threading.Lock()
+        self.offer = None                      # update offered by the relay: {version, sha256, size}
 
     def start(self):
         if self.a.relay_on:
@@ -144,7 +150,8 @@ class SiteLink:
         return {"on": bool(a.relay_on), "relay": f"{a.relay_host}:{a.relay_port}" if a.relay_host else "",
                 "state": self.state, "error": self.error, "since": self.since, "tunnels": self.tunnels,
                 "connections": self.total, "mb_out": round(self.bytes[1] / 1e6, 1),
-                "mb_in": round(self.bytes[0] / 1e6, 1), "fingerprint": a.relay_fp or ""}
+                "mb_in": round(self.bytes[0] / 1e6, 1), "fingerprint": a.relay_fp or "",
+                "update": self.offer}
 
     def _connect(self):
         a = self.a
@@ -195,9 +202,12 @@ class SiteLink:
             if not r.get("ok"):
                 raise PermissionError(f"relay refused: {r.get('error', 'unknown reason')}")
             self.state, self.since, self.error = "connected", time.time(), ""
+            self.offer = _offer(r.get("update"))
             while not self._stop.is_set():
                 m = read_msg(f)
-                if "ping" in m:
+                if "update" in m:
+                    self.offer = _offer(m["update"])
+                elif "ping" in m:
                     send_msg(s, {"pong": m["ping"]}, lock)
                 elif "open" in m:
                     if self.tunnels >= MAX_TUNNELS:
@@ -205,6 +215,43 @@ class SiteLink:
                     threading.Thread(target=self.tunnel, args=(str(m["open"]),), daemon=True).start()
         finally:
             self._ctl = None
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def download_update(self, dest, progress=None):
+        """Fetch the offered update package into `dest`. Its signature is checked when it is installed."""
+        offer = self.offer
+        if not offer:
+            raise ValueError("the ops room relay offers no update")
+        s = self._connect()
+        try:
+            s.settimeout(30)
+            send_msg(s, {"getupdate": offer["sha256"], "key": self.a.relay_key})
+            f = s.makefile("rb")
+            r = read_msg(f)
+            if not r.get("ok"):
+                raise ValueError(r.get("error", "the relay refused"))
+            size = int(r["size"])
+            if size != offer["size"] or size > rrel.MAX_PACKAGE:
+                raise ValueError("unexpected package size")
+            h, got = hashlib.sha256(), 0
+            tmp = dest + ".part"
+            with open(tmp, "wb") as out:
+                while got < size:
+                    block = f.read(min(1 << 20, size - got))
+                    if not block:
+                        raise ConnectionError("download interrupted")
+                    out.write(block); h.update(block); got += len(block)
+                    if progress:
+                        progress(got, size)
+            if h.hexdigest() != offer["sha256"]:
+                os.remove(tmp)
+                raise ValueError("download damaged (checksum differs)")
+            os.replace(tmp, dest)
+            return dest
+        finally:
             try:
                 s.close()
             except OSError:
@@ -230,6 +277,13 @@ class SiteLink:
         finally:
             with self.lock:
                 self.tunnels -= 1
+
+
+def _offer(u):
+    try:
+        return {"version": str(u["version"])[:20], "sha256": str(u["sha256"]).lower()[:64], "size": int(u["size"])}
+    except (TypeError, KeyError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------- relay side (ops room)
@@ -272,6 +326,7 @@ class Relay:
         c.setdefault("sites", [])
         c.setdefault("cert_path", os.path.join(HERE, "certs", "relay.crt"))
         c.setdefault("key_path", os.path.join(HERE, "certs", "relay.key"))
+        c.setdefault("update", None)
         return c
 
     def save(self):
@@ -365,6 +420,71 @@ class Relay:
         else:
             self.close_site(sid)
 
+    def offer(self):
+        u = self.cfg.get("update")
+        return {k: u[k] for k in ("version", "sha256", "size")} if u and os.path.exists(u.get("file", "")) else None
+
+    def publish_update(self, path):
+        """Offer a signed update package to all sites (checked here too, so a bad file is caught early)."""
+        man = rrel.open_package(path)
+        d = os.path.join(HERE, "updates")
+        os.makedirs(d, exist_ok=True)
+        dest = os.path.join(d, f"RadarLink-{man['version']}{rrel.PACKAGE_EXT}")
+        if os.path.abspath(path) != os.path.abspath(dest):
+            shutil.copyfile(path, dest + ".tmp"); os.replace(dest + ".tmp", dest)
+        old = self.cfg.get("update")
+        self.cfg["update"] = {"version": man["version"], "sha256": rrel.sha256_file(dest),
+                              "size": os.path.getsize(dest), "file": dest}
+        self.save()
+        if old and old.get("file") != dest:
+            try:
+                os.remove(old["file"])
+            except OSError:
+                pass
+        self._push_offer()
+        self.note(f"Offering RadarLink {man['version']} to the sites")
+        return man["version"]
+
+    def withdraw_update(self):
+        old = self.cfg.get("update")
+        self.cfg["update"] = None; self.save()
+        if old:
+            try:
+                os.remove(old["file"])
+            except OSError:
+                pass
+        self._push_offer()
+
+    def _push_offer(self):
+        for st in list(self.sites.values()):
+            c = st.ctl
+            if c:
+                try:
+                    send_msg(c, {"update": self.offer()}, st.lock)
+                except OSError:
+                    pass
+
+    def _send_update(self, s, rec, want, ip):
+        u = self.cfg.get("update")
+        try:
+            if not rec or not rec.get("enabled", True):
+                time.sleep(1); send_msg(s, {"ok": False, "error": "unknown site key"}); return
+            if not u or u["sha256"] != str(want).lower() or not os.path.exists(u["file"]):
+                send_msg(s, {"ok": False, "error": "that update is no longer offered"}); return
+            s.settimeout(120)
+            send_msg(s, {"ok": True, "size": u["size"]})
+            with open(u["file"], "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    s.sendall(block)
+            self.note(f"[{rec['name']}] downloaded update {u['version']} ({ip})")
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+
     def delete_site(self, sid):
         self.close_site(sid)
         self.cfg["sites"] = [r for r in self.cfg["sites"] if r["id"] != sid]
@@ -449,6 +569,8 @@ class Relay:
                 pass
             return
         rec = self._find(m.get("key"))
+        if "getupdate" in m:
+            self._send_update(s, rec, m["getupdate"], ip); return
         if "data" in m:                                    # a tunnel for a waiting viewer
             st = self.sites.get(rec["id"]) if rec else None
             slot = st.pending.get(str(m["data"])) if st else None
@@ -479,7 +601,7 @@ class Relay:
                 pass
         st.info = {k: str(m.get(k, ""))[:60] for k in ("site_id", "name", "app")}
         st.addr, st.since, st.seen = ip, time.time(), time.time()
-        send_msg(s, {"ok": True, "v": PROTO_VERSION, "port": rec["port"]}, st.lock)
+        send_msg(s, {"ok": True, "v": PROTO_VERSION, "port": rec["port"], "update": self.offer()}, st.lock)
         self.note(f"[{rec['name']}] connected from {ip} ({st.info.get('name')})")
         try:
             s.settimeout(DEAD_S)
@@ -526,7 +648,7 @@ class Relay:
 # ---------------------------------------------------------------- relay window
 def run_gui(relay):
     import tkinter as tk
-    from tkinter import ttk, messagebox, simpledialog
+    from tkinter import ttk, messagebox, simpledialog, filedialog
     import webbrowser
     app = tk.Tk(); app.title("RadarLink Relay"); app.geometry("820x430")
     top = ttk.Frame(app, padding=8); top.pack(fill="x")
@@ -556,7 +678,7 @@ def run_gui(relay):
             return
         rec, key = relay.add_site(name)
         addrs = [ip for ip in rtls.local_addresses() if ":" not in ip] or ["<this PC>"]
-        text = (f"At the radar site, open RadarLink > Network > Outward connection and enter:\n\n"
+        text = (f"At the radar site, open RadarLink > System > Outward connection and enter:\n\n"
                 f"Relay address:  {addrs[0]}   (or this PC's Tailscale / public address)\n"
                 f"Relay port:     {relay.cfg['relay_port']}\n"
                 f"Site key:       {key}\n\n"
@@ -598,6 +720,27 @@ def run_gui(relay):
     ttk.Button(bf, text="Delete", command=delete).pack(side="left")
     ttk.Button(bf, text="Copy fingerprint", command=lambda: copy(relay.cert["fingerprint"])).pack(side="right")
 
+    def publish():
+        path = filedialog.askopenfilename(title="RadarLink update package", parent=app,
+                                          filetypes=[("RadarLink update", "*" + rrel.PACKAGE_EXT)])
+        if not path:
+            return
+        try:
+            v = relay.publish_update(path)
+        except (rrel.ReleaseError, OSError) as e:
+            messagebox.showerror("RadarLink Relay", f"Not offered: {e}"); return
+        messagebox.showinfo("RadarLink Relay", f"RadarLink {v} is now offered to the sites. Each site installs "
+                                               "it when someone there presses 'Get update from ops room'.")
+        refresh()
+
+    def withdraw():
+        if relay.offer() and messagebox.askyesno("RadarLink Relay", "Stop offering the update to the sites?"):
+            relay.withdraw_update(); refresh()
+    uf = ttk.Frame(app, padding=(8, 0, 8, 8)); uf.pack(fill="x")
+    ttk.Button(uf, text="Offer update to sites…", command=publish).pack(side="left")
+    ttk.Button(uf, text="Stop offering", command=withdraw).pack(side="left", padx=4)
+    upd = ttk.Label(uf, foreground="#555"); upd.pack(side="left", padx=6)
+
     def refresh():
         s = tv.selection()
         tv.delete(*tv.get_children())
@@ -610,8 +753,9 @@ def run_gui(relay):
                 state = "connected " + time.strftime("%d %b %H:%M", time.localtime(x["since"]))
             else:
                 state = "waiting for site"
+            says = x["site"].get("name", "") + (f" (v{x['site']['app']})" if x["site"].get("app") else "")
             tv.insert("", "end", iid=x["id"], text=x["name"], values=(
-                x["port"], state, x["site"].get("name", ""), x["addr"], x["tunnels"], x["mb"]))
+                x["port"], state, says, x["addr"], x["tunnels"], x["mb"]))
         if s and tv.exists(s[0]):
             tv.selection_set(s[0])
         on = sum(1 for x in relay.status() if x["connected"])
@@ -620,6 +764,8 @@ def run_gui(relay):
                          f"{', '.join(ip for ip in rtls.local_addresses() if ':' not in ip)}\n"
                          f"Fingerprint {relay.cert['fingerprint'][:47]}…   ·   This PC must accept incoming "
                          f"connections on port {relay.cfg['relay_port']} and the site ports.")
+        o = relay.offer()
+        upd.config(text=f"Offering RadarLink {o['version']} ({o['size'] / 1e6:.0f} MB)" if o else "No update offered")
 
     def tick():
         refresh(); app.after(2000, tick)
@@ -628,12 +774,12 @@ def run_gui(relay):
     app.mainloop()
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description="RadarLink Relay - radar sites connect out to this ops room PC")
     p.add_argument("--config", default=os.path.join(HERE, "relay_config.json"))
     p.add_argument("--port", type=int, help="port the sites connect to (default 8700)")
     p.add_argument("--nogui", action="store_true", help="run without a window")
-    a = p.parse_args()
+    a = p.parse_args(argv)
     print(f"{about.CREDIT}  v{about.VERSION} - Relay\n{about.COPYRIGHT_ASCII}")
     relay = Relay(a.config)
     if a.port:
