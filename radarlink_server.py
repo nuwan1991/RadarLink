@@ -47,6 +47,7 @@ import radarlink_relay as rrel
 import radarlink_release as rrelease
 import radarlink_serial as rser
 import radarlink_tls as rtls
+import radarlink_marks as rmk
 import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 import radarlink_web as web
@@ -89,6 +90,7 @@ class Grabber(threading.Thread):
         self.boxes = ov.BoxWatcher()
         self.hub = None            # SerialHub, for overlay burn-in and RSD
         self.tracker = None        # manual tracks (radarlink_tracks.Tracker)
+        self.spots = {}            # where the labels were on the last picture
         self.stop_event = threading.Event()
         self.reopen_event = threading.Event()   # set to re-open the device with new settings
 
@@ -142,15 +144,22 @@ class Grabber(threading.Thread):
                 targets, own = self.hub.state.snapshot_targets()
                 ov.draw_overlay(burned, targets, own, self.geometry(), a)
             if a.burn_overlay and self.tracker:
-                rtrk.draw_tracks(burned, self.track_list())
+                rmk.draw_marks(burned, self.track_list(), self.marks(), a.label_fields, self.spots)
         return out, burned
 
-    def track_list(self):
+    def track_list(self, trail=True):
         """Manual tracks with bearing, distance, course, speed, CPA and position."""
         if not self.tracker:
             return []
         own = self.hub.state.snapshot_targets()[1] if self.hub else {}
-        return self.tracker.snapshot(own=own, site=(self.a.site_lat, self.a.site_lon))[0]
+        return self.tracker.snapshot(own=own, site=(self.a.site_lat, self.a.site_lon), trail=trail)[0]
+
+    def marks(self, trail=True):
+        """Groups, places and guard zones: {"groups": [], "places": [], "zones": []}."""
+        if not self.tracker:
+            return {"groups": [], "places": [], "zones": []}
+        own = self.hub.state.snapshot_targets()[1] if self.hub else {}
+        return self.tracker.marks_out(own=own, site=(self.a.site_lat, self.a.site_lon), trail=trail)
 
     def palette(self, frame):
         """Palette for the PNG picture; learned from the picture when empty (first use / re-learn)."""
@@ -282,7 +291,9 @@ SPEC = {
     "rec_on": (bool, None, None, "live"), "rec_interval": (int, 10, 1800, "live"),
     "rec_max_gb": (float, 0.5, 2000, "live"),
     "trk_min_sat": (int, 0, 255, "live"), "trk_min_val": (int, 0, 255, "live"),
-    "trk_max_kn": (float, 5, 200, "live"), "alarms_to_oceaneye": (bool, None, None, "live"),
+    "trk_max_kn": (float, 5, 200, "live"), "trk_coast_s": (float, 5, 120, "live"),
+    "trk_trail_min": (float, 0, 60, "live"), "ignore_areas": (list, rtrk.validate_areas, None, "live"), "label_fields": (list, rmk.validate_fields, None, "live"),
+    "alarms_to_oceaneye": (bool, None, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
     "serial_on": (bool, None, None, "serial"), "serial_port": (str, None, None, "serial"),
@@ -299,7 +310,8 @@ DEFAULTS = {
     "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
     "tz_offset_h": 5.5, "tz_label": "SLST",
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": None,
-    "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "alarms_to_oceaneye": False, "tracks_path": None,
+    "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
+    "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "alarms_to_oceaneye": False, "tracks_path": None,
     "oe_on": True, "oe_keys": [], "site_id": None,
     "users": [], "https_on": False, "cert_path": None, "key_path": None,
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
@@ -329,6 +341,15 @@ def init_args(a):
     if not hasattr(a, "serial_on"):
         a.serial_on = bool(a.serial_port)
     a.boxes = ov.validate_boxes(a.boxes or [])
+    try:
+        a.ignore_areas = rtrk.validate_areas(a.ignore_areas or [])
+    except ValueError as e:
+        print(f"[!] {e} - ignore areas left out")
+        a.ignore_areas = []
+    try:
+        a.label_fields = rmk.validate_fields(a.label_fields)
+    except ValueError:
+        a.label_fields = list(rmk.LABEL_DEFAULT)
     if not a.rec_dir:
         a.rec_dir = os.path.join(HERE, "recordings")
     if not a.tracks_path:
@@ -370,6 +391,7 @@ def current_settings(a):
             "png_on": bool(a.png_on), "png_colours": a.png_colours, "png_palette": a.png_palette,
             "rec_on": bool(a.rec_on), "rec_interval": a.rec_interval, "rec_max_gb": a.rec_max_gb,
             "trk_min_sat": a.trk_min_sat, "trk_min_val": a.trk_min_val, "trk_max_kn": a.trk_max_kn,
+            "trk_coast_s": a.trk_coast_s, "trk_trail_min": a.trk_trail_min, "ignore_areas": a.ignore_areas, "label_fields": a.label_fields,
             "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
@@ -440,6 +462,18 @@ def apply_settings(a, grabber, hub, stats, updates):
     stats["version"] = stats.get("version", 0) + 1
     save_config(a)
     return sorted(effects)
+
+
+def set_range(a, grabber, hub, stats, nm, who=""):
+    """The present range of the radar, entered by an operator (when the radar does not send it)."""
+    if grabber.geometry().get("range_source") == "RSD":
+        raise ValueError("The range comes from the radar itself")
+    effects = apply_settings(a, grabber, hub, stats, {"range_nm": nm})
+    if grabber.tracker:
+        grabber.tracker.note(who, f"range set to {a.range_nm:g} NM")
+    if a.operators:
+        a.operators.log("range changed", f"{a.range_nm:g} NM, by {who}")
+    return effects
 
 
 def site_info(a, g, hub, stats):
@@ -518,6 +552,18 @@ def make_handler(grabber, args, stats):
 
         def tracks_out(self, tracks):
             return tracks if args.users else rops.hide(tracks)
+
+        def marks_out(self, marks):
+            return dict(marks, groups=self.tracks_out(marks.get("groups")))
+
+        def history(self, tid):
+            """History of the tracks for Excel. It names the operators, so only for signed-in operators."""
+            if not args.users:
+                self.send_json({"error": "The history names the operators - turn on 'Require login' in the RadarLink window"}, 403); return
+            if not self.need("operator") or not grabber.tracker:
+                return
+            name = rrec.local_dt(time.time(), args.tz_offset_h).strftime("track_history_%Y%m%d_%H%M%S.csv")
+            self.send_file(grabber.tracker.history.export(tid), "text/csv; charset=utf-8", name)
 
         def operator(self):
             return bool(args.users) and racc.allowed(self.who["role"], "operator")
@@ -608,22 +654,46 @@ def make_handler(grabber, args, stats):
             try:
                 num = lambda k: float(data[k])
                 if act == "add":
-                    tid = trk.add(num("x"), num("y"), data.get("name", ""), data.get("note", ""), who)
+                    tid = trk.add(num("x"), num("y"), data.get("name", ""), data.get("note", ""), who,
+                                  type=data.get("type"), identity=data.get("identity"))
                     self.send_json({"ok": True, "id": tid}); return
+                if act == "group":
+                    label = {k: data[k] for k in ("name", "note", "type", "identity", "count") if data.get(k) is not None}
+                    gid = trk.group_add(num("x"), num("y"), num("a"), num("b"), num("ang"), data.get("kind", "moving"), who, **label)
+                    self.send_json({"ok": True, "id": gid}); return
+                if act == "place":
+                    self.send_json({"ok": True, "id": trk.place_add(num("x"), num("y"), data.get("name"), who)}); return
+                if act == "zone":
+                    pts = data["pts"]
+                    if not isinstance(pts, list) or len(pts) > rmk.MAX_POINTS:
+                        raise ValueError(f"An area needs 3 to {rmk.MAX_POINTS} points")
+                    self.send_json({"ok": True, "id": trk.zone_add([(float(x), float(y)) for x, y in pts], name=data.get("name", ""),
+                                                                   mode=data.get("mode", "enter"), who=who)}); return
                 if act == "move":
                     trk.move(str(data.get("id")), num("x"), num("y"), who)
                 elif act == "edit":
-                    trk.edit(str(data.get("id")), data.get("name"), data.get("note"), who)
+                    trk.edit(str(data.get("id")), data.get("name"), data.get("note"), who, data.get("type"),
+                             data.get("identity"), data.get("count", False), data.get("kind"))
+                elif act == "shape":
+                    trk.group_shape(str(data.get("id")), num("x"), num("y"), num("a"), num("b"), num("ang"), who)
+                elif act == "mark_edit":
+                    trk.mark_edit(str(data.get("id")), who, data.get("name"), data.get("mode"), data.get("on"))
+                elif act == "mark_drop":
+                    trk.mark_drop(str(data.get("id")), who)
                 elif act == "confirm":
                     trk.confirm(str(data.get("id")), who)
                 elif act == "drop":
                     trk.drop(str(data.get("id")), who)
                 elif act == "silence":
                     trk.silence(who)
+                elif act == "range":
+                    set_range(args, grabber, stats.get("hub"), stats, num("nm"), who)
+                elif act == "range_ok":
+                    trk.range_ok(who)
                 else:
                     raise ValueError("Unknown action")
             except (KeyError, TypeError):
-                self.send_json({"error": "Missing or invalid x / y"}, 400); return
+                self.send_json({"error": "Missing or invalid number"}, 400); return
             except ValueError as e:
                 self.send_json({"error": str(e)}, 400); return
             self.send_json({"ok": True})
@@ -712,7 +782,9 @@ def make_handler(grabber, args, stats):
                                                      "north_corr": args.north_corr, "range_source": "manual"}
                 trk = grabber.tracker
                 tracks, alarms = trk.snapshot(geom if w else None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
+                marks = grabber.marks()
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
+                                "held": bool(trk and trk.held), "marks": self.marks_out(marks), "label_fields": args.label_fields,
                                 "png": bool(args.png_on), "tracks": self.tracks_out(tracks), "alarms": alarms,
                                 "duty": self.duty(), "login": bool(args.users),
                                 "operator": self.operator(), "user": self.who["name"],
@@ -723,10 +795,12 @@ def make_handler(grabber, args, stats):
                 trk = grabber.tracker
                 own = hub.state.snapshot_targets()[1] if hub else {}
                 tracks, alarms = trk.snapshot(None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
-                out = {"tracks": self.tracks_out(tracks), "operator": self.duty(), "utc": utc_iso(time.time()), "site": args.site_name}
+                out = {"tracks": self.tracks_out(tracks), "groups": self.marks_out(grabber.marks())["groups"], "operator": self.duty(), "utc": utc_iso(time.time()), "site": args.site_name}
                 if args.alarms_to_oceaneye:
                     out["alarms"] = alarms
                 self.send_json(out)
+            elif path == "/api/history.csv":
+                self.history(q.get("id", [None])[0])
             elif path == "/api/boxes":
                 try:
                     since = int(q.get("since", ["0"])[0]); wait = min(float(q.get("wait", ["0"])[0]), 25)
@@ -833,6 +907,8 @@ def make_handler(grabber, args, stats):
                     if not args.users:
                         m = {k: v for k, v in m.items() if k != "operator"}
                         m["tracks"] = rops.hide(m.get("tracks"))
+                    if m.get("marks"):
+                        m["marks"] = self.marks_out(m["marks"])
                     geom = m.get("geom")
                     m = dict(m, local=local_time(m["t"], args),
                              points=ov.project(m.get("targets") or [], m.get("own") or {}, geom, args) if geom else [])

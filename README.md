@@ -14,6 +14,8 @@ Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture ca
   re-sent only when their content changes
 - **Target overlay**: tracked targets (TTM) drawn on the live picture with 6-minute vectors, labels, tap-for-details,
   blinking red when CPA/TCPA is dangerous; range/orientation follow the radar (RSD) or are set manually
+- **Manual tracks**: mark an echo and RadarLink follows it by its real position - through short fades, crossings and
+  range changes - with bearing, speed, course, CPA, quality, trail and alarms; ignore areas for land
 - **Remote control output** (separate serial port to the radar keyboard), with strict safeguards
 - **OceanEye-ready**: `/api/site` describes the site and the picture geometry; every frame carries its capture time
 - About & help tab / page with the designer details and a user guide
@@ -58,11 +60,31 @@ Settings are saved in `radarlink_config.json`. `start_radarlink_console.bat` run
 
 ### Basic screen, admin login and operator
 Once the user list (Network tab) has an **admin with an own password**, RadarLink opens in the basic screen:
-capture device, Start / Stop, + Add track, Snapshot, Full screen, operator, About. **Admin login** shows every
+capture device, Start / Stop, + Track, Mark, Snapshot, Full screen, operator, About. **Admin login** shows every
 setting; it goes back by itself after 10 minutes without use. The first time you press **Log out admin**, RadarLink asks you to set that password. Until then the window shows every setting.
 
 **Operator on duty** (number, rank, name) is optional and needs no password. It is saved with recordings,
 snapshots, clips and tracks, written to `operator_log.csv`, and sent to OceanEye and to signed-in web users.
+
+### Labels, groups, places and guard zones
+**Mark** (window, full screen, web page) offers:
+- **Group**: draw a circle or ellipse round one or many echoes, drag its points to change size and angle, press Done and
+  label it. A moving group follows its echoes as a whole; a fixed one stays where it is (fishing ground, anchorage).
+  RadarLink estimates the number of targets, or you type it. It warns when the group is lost or splits up.
+- **Place**: a fixed label such as a buoy, rock or harbour.
+- **Guard zone**: an alarm when a followed track or group enters (or leaves). Ships without a track give no alarm.
+- **Labels show**: choose name, type, speed, course, distance and CPA.
+- **History for Excel**: who marked or changed what and when, and the alarms. Kept in `track_history.csv`.
+
+Type and identity are set by the operator; RadarLink never guesses them. The symbol and colour show the identity:
+circle blue = friendly, square green = neutral, triangle yellow = suspect, diamond red = hostile, four-leaf white = unknown.
+An amber ring means an alarm, a red ring a dangerous CPA. On the web, changes need a signed-in operator.
+
+### Tracks and the range
+RadarLink must know the radar's present range. With the radar's serial data (RSD) it follows by itself. Otherwise
+press **Range** below the picture (or on the web page, as operator) after each change on the radar. If the picture
+changes as a whole and no range was entered, tracks are held and an alert asks for it. This needs at least three
+steady echoes on the screen.
 
 ## Command-line usage (no window)
 ```bash

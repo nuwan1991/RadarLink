@@ -170,7 +170,8 @@ class Recorder(threading.Thread):
         w, h = g.out_size
         meta = {"t": round(t, 3), "f": name, "n": len(data), "w": w, "h": h,
                 "geom": g.geometry() if w else None, "own": own, "targets": targets,
-                "tracks": g.track_list() if getattr(g, "tracker", None) else [],
+                "tracks": g.track_list(trail=False) if getattr(g, "tracker", None) else [],
+                "marks": g.marks(trail=False) if getattr(g, "tracker", None) else {},
                 "operator": rops.duty_of(a)}
         with open(os.path.join(folder, "index.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(meta, separators=(",", ":")) + "\n")

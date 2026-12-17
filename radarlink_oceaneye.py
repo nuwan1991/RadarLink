@@ -136,7 +136,7 @@ def health(a, g, hub, stats, rec):
             "relay": {k: v for k, v in stats["relay"].status().items() if k != "fingerprint"} if stats.get("relay") else None,
             "program": rrelease.summary(rrelease.LAST_CHECK) if rrelease.LAST_CHECK else None,
             "viewers": stats.get("clients", 0),
-            "tracks": {"count": len(trk.tracks) if trk else 0,
+            "tracks": {"count": len(trk.tracks) if trk else 0, "groups": len(trk.groups) if trk else 0,
                        "alarms_active": sum(1 for x in alarms if x["active"])}}
 
 
@@ -153,8 +153,9 @@ def targets(a, g, hub):
 
 def tracks(a, g, hub):
     own = hub.state.snapshot_targets()[1] if hub else {}
-    tl, alarms = g.tracker.snapshot(None, own, (a.site_lat, a.site_lon)) if g.tracker else ([], [])
+    tl, alarms = g.tracker.snapshot(None, own, (a.site_lat, a.site_lon), trail=False) if g.tracker else ([], [])
     out = {"time_utc": utc_iso(time.time()), "operator": rops.duty_of(a), "tracks": tl,
+           "groups": g.marks(trail=False)["groups"],
            "alarms_enabled": bool(a.alarms_to_oceaneye)}
     if a.alarms_to_oceaneye:
         out["alarms"] = alarms

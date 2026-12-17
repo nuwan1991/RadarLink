@@ -53,6 +53,18 @@ GUIDE = [
         "Full screen writes the data over the picture. The line at the bottom hides after 5 seconds; move the mouse or touch the screen to bring it back. Esc leaves full screen.",
         "Silence and close on an alert message stops the sound and takes it off this screen. The track stays marked, and a new alert shows again.",
     ]),
+    ("Labels, groups and guard zones", [
+        "Type and identity are chosen by you; RadarLink never guesses them. Blue circle = friendly, green square = neutral, yellow triangle = suspect, red diamond = hostile, white four-leaf = unknown. An amber ring means an alarm, a red ring a dangerous CPA.",
+        "Mark, Group of targets: draw round the echoes, drag the points to change size and angle, press Done. The group follows its echoes as a whole, or stays in place if you choose so. The number of targets is an estimate unless you type it. Echoes that touch each other count as one.",
+        "Mark, Guard zone: an alarm when a track or group enters, or leaves if you choose so. Ships without a track give no alarm.",
+        "Mark, Save the history for Excel: who marked or changed what and when, and the alarms.",
+    ]),
+    ("Tracks", [
+        "Press + Track and touch the target, or right-click it. RadarLink follows it and shows bearing, distance, speed, course and CPA. Good = followed well, weak = new or often missing, estimated = no echo at the moment, the position is predicted (broken outline).",
+        "When the echo is not found again in time (30 s unless the admin changed it) an alarm sounds. Press Re-click and touch the target, or Confirm or Drop.",
+        "When you change the range on the radar, press the Range button and choose the new range. It is not needed when the radar sends its range on the serial cable. If the picture changes and the range was not entered, tracks are held until you choose the range or say it is right.",
+        "Admin: draw ignore areas over land and fixed objects (Overlay tab). Echoes inside them are not followed.",
+    ]),
     ("Capture area", [
         "Full picture sends everything. Box sends a rectangle. Circle sends only the radar circle; everything outside it is sent as plain black, which costs almost no bandwidth.",
         "Set the box or circle on the web Settings page: drag a rectangle, or click the circle's centre and then a point on its edge. Each viewer can choose the colour shown outside the circle.",

@@ -6,6 +6,7 @@ RadarLink GUI - configure the capture card, preview the radar picture,
 and start/stop streaming to the remote location.
 Settings are stored in radarlink_config.json next to this script.
 """
+import gc
 import argparse, base64, json, os, socket, subprocess, sys, threading, time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -24,6 +25,8 @@ import radarlink_release as rrelease
 import radarlink_server as rs
 import radarlink_serial as rser
 import radarlink_splash as rsplash
+import radarlink_marks as rmk
+import radarlink_marksui as rmarksui
 import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 
@@ -45,18 +48,19 @@ DEFAULTS = {
     "range_nm": 6.0, "orientation": "N", "north_corr": 0.0, "rsd_auto": True,
     "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
     "burn_overlay": False, "burn_boxes": False,
-    "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "alarms_to_oceaneye": False, "oe_on": True,
+    "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
+    "alarms_to_oceaneye": False, "oe_on": True,
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "control_on": False, "control_port": "", "control_baud": 9600, "control_bytesize": 8,
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
     "control_line_ending": "CRLF", "control_password": "", "control_idle_min": 30.0,
 }
-LISTS = {"boxes": [], "control_commands": [], "png_palette": [], "oe_keys": [], "users": []}          # list settings (not shown as single fields)
+LISTS = {"boxes": [], "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "control_commands": [], "png_palette": [], "oe_keys": [], "users": []}          # list settings (not shown as single fields)
 RESOLUTIONS = ["640x480", "800x600", "1024x768", "1280x720", "1280x1024",
                "1366x768", "1600x1200", "1920x1080"]
 AREA_KEYS = ("area_mode", "crop_x", "crop_y", "crop_w", "crop_h", "circle_cx", "circle_cy", "circle_r",
              "box_threshold")
-TRACK_KEYS = ("trk_min_sat", "trk_min_val", "trk_max_kn")
+TRACK_KEYS = ("trk_min_sat", "trk_min_val", "trk_max_kn", "trk_coast_s", "trk_trail_min")
 OVERLAY_KEYS = ("range_nm", "orientation", "north_corr", "rsd_auto", "vector_min", "cpa_nm", "tcpa_min",
                 "labels", "burn_overlay", "burn_boxes", "site_name", "site_lat", "site_lon")
 
@@ -121,9 +125,11 @@ def alarm_beep():
         pass
 
 
-class App(rbasic.BasicScreen, tk.Tk):
+class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
     def __init__(self):
         super().__init__()
+        gc.disable()                                          # done in tick(), see clean_up()
+        self._gc_t = time.time()
         self.g = self.srv = self.stats = None
         self.withdraw()                                       # shown when the opening screen closes
         self.title(f"{about.CREDIT} - Radar Capture & Remote Monitoring")
@@ -257,6 +263,8 @@ class App(rbasic.BasicScreen, tk.Tk):
         a.crop_box = [c["crop_x"], c["crop_y"], c["crop_w"], c["crop_h"]]
         a.circle = [c["circle_cx"], c["circle_cy"], c["circle_r"]]
         a.boxes = list(c["boxes"])
+        a.ignore_areas = list(c["ignore_areas"])
+        a.label_fields = list(c["label_fields"])
         a.control_commands = list(c["control_commands"])
         a.png_palette = list(c["png_palette"])
         a.oe_keys = list(c["oe_keys"])
@@ -338,6 +346,8 @@ class App(rbasic.BasicScreen, tk.Tk):
         ttk.Button(pr, text="−", width=3, command=lambda: self.zoom_by(1 / 1.25)).pack(side="left")
         ttk.Button(pr, text="+", width=3, command=lambda: self.zoom_by(1.25)).pack(side="left", padx=2)
         ttk.Button(pr, text="Fit", width=4, command=self.zoom_fit).pack(side="left")
+        self.btn_range = ttk.Button(pr, text="Range", command=self.range_menu); self.btn_range.pack(side="left", padx=(10, 4))
+        ttk.Button(pr, text="Mark ▾", command=self.mark_menu).pack(side="left")
         self.lbl_zoom = ttk.Label(pr, text="100%", width=6, anchor="e"); self.lbl_zoom.pack(side="left", padx=4)
         ttk.Label(pr, text="wheel = zoom · drag = move · double-click = fit · right-click = tracks",
                   foreground="#666").pack(side="left", padx=6)
@@ -349,24 +359,27 @@ class App(rbasic.BasicScreen, tk.Tk):
         self.alarm_txt = tk.Label(self.alarm_bar, bg="#8a1010", fg="white", font=("Segoe UI", 10, "bold"),
                                   justify="left", anchor="w")
         self.alarm_txt.pack(side="left", fill="x", expand=True, padx=6, pady=3)
+        self.btn_check = ttk.Button(self.alarm_bar, text="Check range ▾", command=self.range_menu)
         ttk.Button(self.alarm_bar, text="✕ Silence and close", command=self.close_alarms).pack(side="right", padx=4, pady=2)
         self.trk_frame = ttk.Frame(right)
-        cols = ("name", "brg", "dist", "spd", "crs", "cpa", "tcpa", "state", "note")
+        cols = ("name", "type", "ident", "brg", "dist", "spd", "crs", "cpa", "tcpa", "state", "note")
         self.tv_trk = ttk.Treeview(self.trk_frame, columns=cols, height=4, selectmode="browse")
-        self.tv_trk.heading("#0", text="Id"); self.tv_trk.column("#0", width=45, stretch=False)
-        for c, w, txt in zip(cols, (110, 55, 60, 55, 55, 55, 55, 75, 160),
-                             ("Name", "Brg", "Dist NM", "Spd kn", "Crs", "CPA", "TCPA", "State", "Note")):
+        self.tv_trk.heading("#0", text="Id"); self.tv_trk.column("#0", width=75, stretch=False)
+        for c, w, txt in zip(cols, (110, 75, 70, 50, 60, 50, 50, 50, 50, 80, 140),
+                             ("Name", "Type", "Identity", "Brg", "Dist NM", "Spd kn", "Crs", "CPA", "TCPA", "State", "Note")):
             self.tv_trk.heading(c, text=txt); self.tv_trk.column(c, width=w, stretch=c == "note", anchor="w")
         self.tv_trk.tag_configure("alarm", foreground="#b36b00"); self.tv_trk.tag_configure("danger", foreground="#c62828")
         self.tv_trk.pack(side="left", fill="x", expand=True)
         tb = ttk.Frame(self.trk_frame); tb.pack(side="left", fill="y", padx=4)
-        for txt, cmd in (("Rename…", self.trk_rename), ("Re-click", self.trk_reclick),
+        for txt, cmd in (("Label…", self.trk_rename), ("Re-click", self.trk_reclick),
                          ("Confirm", self.trk_confirm), ("Drop", self.trk_drop)):
             ttk.Button(tb, text=txt, width=9, command=cmd).pack(pady=1)
         self.trk_hint = ttk.Label(right, text="", foreground="#b36b00")
-        self.trk_mode = None                      # None | "add" | track id to re-click
+        self.trk_mode = None                      # None | "add" | "area" | track id to re-click
+        self.area_pts = []                        # ignore area being drawn: NM east / north
         self.canvas = tk.Canvas(right, bg="black", highlightthickness=0, cursor="fleur")
         self.canvas.pack(fill="both", expand=True)
+        self.init_marks_ui()
         self.canvas.bind("<ButtonPress-3>", self.on_menu)
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
         self.cv_img = self.canvas.create_image(0, 0, anchor="nw")
@@ -375,7 +388,7 @@ class App(rbasic.BasicScreen, tk.Tk):
         self.canvas.bind("<MouseWheel>", self.on_wheel)
         self.canvas.bind("<ButtonPress-1>", self.on_press)
         self.canvas.bind("<B1-Motion>", self.on_drag)
-        self.canvas.bind("<Double-Button-1>", lambda e: self.zoom_fit())
+        self.canvas.bind("<Double-Button-1>", lambda e: None if self.trk_mode == "area" else self.zoom_fit())
         self.canvas.bind("<Configure>", lambda e: self.preview_text())
         self.bind("<F11>", lambda e: self.toggle_full())
         self.bind("<Escape>", lambda e: self.cancel_mode() if self.trk_mode else self.toggle_full(False))
@@ -398,6 +411,8 @@ class App(rbasic.BasicScreen, tk.Tk):
 
     def cancel_mode(self):
         self.trk_mode = None
+        self.area_pts = []
+        self.marks_cancel()
         self.trk_hint.pack_forget(); self.canvas.config(cursor="fleur")
 
     def toggle_panel(self):
@@ -431,12 +446,19 @@ class App(rbasic.BasicScreen, tk.Tk):
 
     def on_press(self, e):
         self.canvas.focus_set()
-        self.drag0 = (e.x, e.y, self.view_c)
         self.dragged = False
+        self.drag0 = None if self.mark_press(e) else (e.x, e.y, self.view_c)
 
     def on_release(self, e):
+        if self.mark_release(e):
+            return
         if self.trk_mode and not self.dragged:
             pt = self.canvas_to_picture(e.x, e.y)
+            if self.trk_mode == "area":
+                geom, own = self.tracker._now_geom() if self.tracker else (None, None)
+                if pt and geom and len(self.area_pts) < rtrk.MAX_POINTS:
+                    self.area_pts.append(rtrk.px_to_en(pt[0], pt[1], geom, own))
+                return
             mode, self.trk_mode = self.trk_mode, None
             self.trk_hint.pack_forget(); self.canvas.config(cursor="fleur")
             if not pt:
@@ -454,16 +476,18 @@ class App(rbasic.BasicScreen, tk.Tk):
         if not self.tracker:
             messagebox.showinfo(APP, "Start streaming first."); return
         try:
-            fn(self.tracker)
+            return fn(self.tracker)
         except ValueError as e:
             messagebox.showerror(APP, str(e))
-        self._trk_ver = -1
+        finally:
+            self._trk_ver = -1
 
     def trk_new(self, tracker, pt):
-        return tracker.add(pt[0], pt[1], self.ask_name(), who="radar PC", operator=rops.public(self.operators.duty))
-
-    def ask_name(self, current=""):
-        return simpledialog.askstring(APP, "Track name (optional):", initialvalue=current, parent=self) or ""
+        """The track starts at once, where the echo was clicked; then it can be labelled."""
+        tid = tracker.add(pt[0], pt[1], who="radar PC", operator=rops.public(self.operators.duty))
+        self._trk_ver = -1
+        self.mark_form(tid, new=True)
+        return tid
 
     def trk_near(self, x, y):
         """Track under the mouse (within 15 screen pixels)."""
@@ -478,15 +502,125 @@ class App(rbasic.BasicScreen, tk.Tk):
                 best = (d, t)
         return best[1] if best else None
 
+    # ---------- range (entered by the operator when the radar does not send it) ----------
+    RANGES = (0.125, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 36, 48, 64, 72, 96)
+
+    def range_menu(self):
+        if not self.g or not self.g.out_size[0]:
+            messagebox.showinfo(APP, "There is no radar picture yet."); return
+        geom = self.g.geometry()
+        now, m = geom["range_nm"], tk.Menu(self, tearoff=0, font=("Segoe UI", 12))
+        if self.tracker and self.tracker.held:
+            m.add_command(label=f"{now:g} NM is right - go on", command=lambda: self.trk_do(lambda k: k.range_ok("radar PC")))
+            m.add_separator()
+        if geom.get("range_source") == "RSD":
+            m.add_command(label=f"{now:g} NM - sent by the radar", state="disabled")
+        else:
+            for i, nm in enumerate(self.RANGES):
+                m.add_command(label=("● " if abs(nm - now) < 0.001 else "    ") + f"{nm:g} NM", columnbreak=i == 10,
+                              command=lambda nm=nm: self.range_set(nm))
+            m.add_separator()
+            m.add_command(label="    Other…", command=self.range_other)
+        x, y = self.winfo_pointerxy()
+        m.tk_popup(x, y)
+
+    def range_other(self):
+        nm = simpledialog.askfloat(APP, "Range of the radar now (NM):", parent=self, minvalue=0.05, maxvalue=120)
+        if nm:
+            self.range_set(nm)
+
+    def range_set(self, nm):
+        if not self.g:
+            return
+        try:
+            rs.set_range(self.g.a, self.g, self.stats["hub"], self.stats, nm, "radar PC")
+        except ValueError as e:
+            messagebox.showerror(APP, str(e)); return
+        self.v["range_nm"].set(nm)
+        self.seen_version = self.stats["version"]
+        self.set_status(f"Range set to {nm:g} NM")
+
+    def show_range(self):
+        g = self.g
+        geom = g.geometry() if g and g.out_size[0] else None
+        text = "Range ▾" if not geom else f"Range {geom['range_nm']:g} NM" + (" (radar)" if geom.get("range_source") == "RSD" else " ▾")
+        if self.btn_range.cget("text") != text:
+            self.btn_range.config(text=text)
+
+    # ---------- ignore areas (admin) ----------
+    def area_draw(self):
+        if not self.tracker or self.g.clean_frame is None:
+            messagebox.showinfo(APP, "Start streaming first: the area is drawn on the radar picture."); return
+        if len(self.lists["ignore_areas"]) >= rtrk.MAX_AREAS:
+            messagebox.showinfo(APP, f"At most {rtrk.MAX_AREAS} ignore areas."); return
+        self.trk_mode, self.area_pts = "area", []
+        self.trk_hint.config(text="Click the corners of the area, then right-click to finish (Esc cancels)", font=("Segoe UI", 10, "bold"))
+        self.trk_hint.pack(side="top", fill="x", before=self.canvas)
+        self.canvas.config(cursor="crosshair")
+
+    def area_finish(self):
+        pts = self.area_pts
+        self.cancel_mode()
+        if len(pts) < 3:
+            messagebox.showinfo(APP, "An area needs at least 3 corners."); return
+        name = simpledialog.askstring(APP, "Name of the ignore area:", initialvalue=f"Area {len(self.lists['ignore_areas']) + 1}", parent=self)
+        if name is not None:
+            self.area_save(self.lists["ignore_areas"] + [{"name": name, "pts": pts}])
+
+    def area_delete(self):
+        sel = self.lb_areas.curselection()
+        if not sel:
+            messagebox.showinfo(APP, "Select an area in the list first."); return
+        areas = list(self.lists["ignore_areas"])
+        if messagebox.askyesno(APP, f"Delete ignore area '{areas[sel[0]]['name']}'?"):
+            del areas[sel[0]]
+            self.area_save(areas)
+
+    def area_save(self, areas):
+        try:
+            self.lists["ignore_areas"] = rtrk.validate_areas(areas)
+        except ValueError as e:
+            messagebox.showerror(APP, str(e)); return
+        self.show_areas()
+        self.apply_live(("ignore_areas",), "Ignore areas")
+
+    def show_areas(self):
+        self.lb_areas.delete(0, "end")
+        for a in self.lists["ignore_areas"]:
+            self.lb_areas.insert("end", f"{a['name']}  ({len(a['pts'])} corners)")
+
+    def draw_admin_areas(self, frame):
+        """The ignore areas and the one being drawn, on the admin's own preview only."""
+        if self.mode != "admin" or self.full or not (self.lists["ignore_areas"] or self.area_pts):
+            return frame
+        geom, own = self.tracker._now_geom()
+        if not geom:
+            return frame
+        frame = rtrk.draw_areas(frame.copy(), self.lists["ignore_areas"], geom, own)
+        pts = [tuple(int(v) for v in rtrk.en_to_px(e, n, geom, own)) for e, n in self.area_pts]
+        for i, p in enumerate(pts):
+            cv2.circle(frame, p, 4, (255, 255, 255), -1)
+            if i:
+                cv2.line(frame, pts[i - 1], p, (255, 255, 255), 1, cv2.LINE_AA)
+        return frame
+
     def on_menu(self, e):
         if not self.tracker:
             return
+        if self.trk_mode == "area":
+            self.area_finish(); return
+        if self.trk_mode in ("shape", "corners"):
+            self.mark_done(); return
         pt = self.canvas_to_picture(e.x, e.y)
         m = tk.Menu(self, tearoff=0)
         t = self.trk_near(e.x, e.y)
+        mark = None if t else self.mark_near(e.x, e.y)
+        if mark:
+            self.add_mark_menu(m, mark)
+            m.add_separator()
         if t:
-            m.add_command(label=f"{t['id']} {t['name']} ({t['state']})", state="disabled")
-            m.add_command(label="Rename / note…", command=lambda: self.trk_rename(t["id"]))
+            m.add_command(label=f"{t['id']} {t['name']} ({rtrk.state_text(t)})", state="disabled")
+            m.add_command(label="Label…", command=lambda: self.trk_rename(t["id"]))
             m.add_command(label="Re-click (then click where it is)", command=lambda: self.trk_reclick(t["id"]))
             if t["state"] != "tracking":
                 m.add_command(label="Confirm", command=lambda: self.trk_do(lambda k: k.confirm(t["id"], "radar PC")))
@@ -512,18 +646,16 @@ class App(rbasic.BasicScreen, tk.Tk):
 
     def trk_rename(self, tid=None):
         tid = self.trk_selected(tid)
-        t = next((x for x in self.g.track_list() if x["id"] == tid), None) if tid and self.g else None
-        if not t:
-            return
-        name = simpledialog.askstring(APP, "Track name:", initialvalue=t["name"], parent=self)
-        if name is None:
-            return
-        note = simpledialog.askstring(APP, "Note:", initialvalue=t["note"], parent=self)
-        self.trk_do(lambda k: k.edit(tid, name, t["note"] if note is None else note, "radar PC"))
+        if tid:
+            self.mark_form(tid)
 
     def trk_reclick(self, tid=None):
         tid = self.trk_selected(tid)
-        if tid:
+        g = self.known(tid)
+        if g and "kind" in g:                                # a group: draw it again, starting from its present shape
+            self.shape_start(tid, {k: g[k] for k in ("x", "y", "a", "b", "ang")})
+        elif tid:
+            self.cancel_mode()
             self.trk_mode = tid
             self.trk_hint.config(text=f"Click where {tid} is now (Esc cancels)")
             if not self.full:
@@ -537,7 +669,7 @@ class App(rbasic.BasicScreen, tk.Tk):
 
     def trk_drop(self, tid=None):
         tid = self.trk_selected(tid)
-        if tid and messagebox.askyesno(APP, f"Drop track {tid}?"):
+        if tid and messagebox.askyesno(APP, f"Drop {'group' if tid[0] == 'G' else 'track'} {tid}?"):
             self.trk_do(lambda k: k.drop(tid, "radar PC"))
 
     def trk_silence(self):
@@ -550,29 +682,34 @@ class App(rbasic.BasicScreen, tk.Tk):
             self.alarm_bar.pack_forget(); self.trk_frame.pack_forget(); return
         if getattr(self, "_trk_ver", None) != trk.version or time.time() - getattr(self, "_trk_t", 0) > 2:
             self._trk_ver, self._trk_t = trk.version, time.time()
-            tracks = self.g.track_list()
+            tracks, groups = self.g.track_list(trail=False), self.g.marks(trail=False)["groups"]
             alarms = self.open_alarms(trk.snapshot()[1])
             f = lambda v, d=1: "-" if v is None else f"{v:.{d}f}"
             sel = self.tv_trk.selection()
             self.tv_trk.delete(*self.tv_trk.get_children())
-            for t in tracks:
+            parent = {i: g["id"] for g in groups[::-1] for i in g["tracks"]}
+            for t in groups + tracks:
                 tag = "alarm" if t["state"] != "tracking" else "danger" if t["danger"] else ""
-                self.tv_trk.insert("", "end", iid=t["id"], text=t["id"], tags=(tag,), values=(
-                    t["name"], f(t["brg"]), f(t["dist"], 2), f(t["spd"]), f(t["crs"]), f(t["cpa"], 2),
-                    f(t["tcpa"]), t["state"], t["note"]))
+                note = ", ".join(v for v in (((rmk.targets_text(t) + (" targets" if t["count"] else "")) if "kind" in t else ""), t["note"]) if v)
+                self.tv_trk.insert(parent.get(t["id"], ""), "end", iid=t["id"], text=t["id"], open=True, tags=(tag,), values=(
+                    t["name"], rmk.TYPES[t["type"]], rmk.IDENTITIES[t["identity"]], f(t["brg"]), f(t["dist"], 2), f(t["spd"]), f(t["crs"]), f(t["cpa"], 2),
+                    f(t["tcpa"]), rtrk.state_text(t), note))
             if sel and self.tv_trk.exists(sel[0]):
                 self.tv_trk.selection_set(sel[0])
-            if tracks and not self.full and not self.trk_frame.winfo_ismapped():
+            if (tracks or groups) and not self.full and not self.trk_frame.winfo_ismapped():
                 self.trk_frame.pack(side="bottom", fill="x", pady=(2, 0), before=self.canvas)
-            elif not tracks:
+            elif not tracks and not groups:
                 self.trk_frame.pack_forget()
             if alarms:
-                self.alarm_txt.config(text="\n".join(
-                    f"⚠ {a['name']} ({a['track']}): {a['text']}" + ("" if a["active"] else " - recovered")
-                    + (" [silenced]" if a["acked"] else "") for a in alarms))
+                lines = rtrk.alarm_lines(alarms)
+                self.alarm_txt.config(text="\n".join(lines[:5] + ([f"and {len(lines) - 5} more"] if len(lines) > 5 else [])))
                 ring = any(a["active"] and not a["acked"] for a in alarms)
                 for w in (self.alarm_bar, self.alarm_txt):
                     w.config(bg="#8a1010" if ring else "#7a5a10")
+                if trk.held and not self.btn_check.winfo_ismapped():
+                    self.btn_check.pack(side="right", padx=4, pady=2)
+                elif not trk.held:
+                    self.btn_check.pack_forget()
                 if not self.full and not self.alarm_bar.winfo_ismapped():
                     self.alarm_bar.pack(side="top", fill="x", before=self.canvas)
             else:
@@ -583,6 +720,8 @@ class App(rbasic.BasicScreen, tk.Tk):
             threading.Thread(target=alarm_beep, daemon=True).start()
 
     def on_drag(self, e):
+        if self.mark_drag(e):
+            return
         if not self.view or not getattr(self, "drag0", None):
             return
         if abs(e.x - self.drag0[0]) + abs(e.y - self.drag0[1]) > 4:
@@ -1264,10 +1403,20 @@ class App(rbasic.BasicScreen, tk.Tk):
         self.row_entry(t, r, "Echo saturation ≥", "trk_min_sat", cfg, 6); r += 1
         self.row_entry(t, r, "Echo brightness ≥", "trk_min_val", cfg, 6); r += 1
         self.row_entry(t, r, "Top speed (kn)", "trk_max_kn", cfg, 6); r += 1
+        self.row_entry(t, r, "Alarm after no echo for (s)", "trk_coast_s", cfg, 6); r += 1
+        self.row_entry(t, r, "Trail length (min, 0 = off)", "trk_trail_min", cfg, 6); r += 1
         ttk.Button(t, text="Apply tracking", command=lambda: self.apply_live(TRACK_KEYS, "Tracking")
                    ).grid(row=r, column=0, columnspan=3, sticky="w", pady=4); r += 1
-        self.note(t, r, "Right-click an echo on the preview to start a track. RadarLink follows it and "
-                        "sounds an alarm when it is lost, confused or jumps."); r += 1
+        self.note(t, r, "Right-click an echo on the preview to start a track. Without an echo it goes on as "
+                        "'estimated', and the alarm sounds after the time above (5-120 s)."); r += 1
+        ttk.Label(t, text="Ignore areas (land, fixed objects)").grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        self.lb_areas = tk.Listbox(t, height=3, exportselection=False)
+        self.lb_areas.grid(row=r, column=0, columnspan=3, sticky="ew"); r += 1
+        af = ttk.Frame(t); af.grid(row=r, column=0, columnspan=3, sticky="w", pady=4); r += 1
+        ttk.Button(af, text="Draw area", command=self.area_draw).pack(side="left")
+        ttk.Button(af, text="Delete", command=self.area_delete).pack(side="left", padx=4)
+        self.note(t, r, "Echoes inside these areas are not followed. Set the radar circle and the range first."); r += 1
+        self.show_areas()
         ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=6); r += 1
         ttk.Label(t, text="Site (for OceanEye)", font=("Segoe UI", 9, "bold")).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         self.row_entry(t, r, "Site name", "site_name", cfg, 22); r += 1
@@ -1774,6 +1923,9 @@ class App(rbasic.BasicScreen, tk.Tk):
                 self.v[k].set(v)
         self.lists["boxes"] = list(a.boxes)
         self.show_boxes()
+        self.lists["ignore_areas"] = list(a.ignore_areas)
+        self.lists["label_fields"] = list(a.label_fields)
+        self.show_areas()
         self.cb_res.set(f"{a.width}x{a.height}")
         self.set_status("Settings changed from the web page")
 
@@ -1797,7 +1949,16 @@ class App(rbasic.BasicScreen, tk.Tk):
         self.lbl_serial.config(text=txt)
 
     # ---------- periodic update ----------
+    def clean_up(self):
+        """Python's clean-up of closed dialogs must run in this thread. In another thread it waits for the window,
+        and if that thread holds a lock the window is waiting for, both stand still for ever."""
+        full = time.time() - self._gc_t > 30
+        if full:
+            self._gc_t = time.time()
+        gc.collect(2 if full else 0)
+
     def tick(self):
+        self.clean_up()
         g = self.g
         if g and self.stats.get("version", 0) != getattr(self, "seen_version", 0):
             self.seen_version = self.stats["version"]
@@ -1808,6 +1969,7 @@ class App(rbasic.BasicScreen, tk.Tk):
         self.show_png()
         self.show_rec()
         self.show_tracks()
+        self.show_range()
         ok = False
         if time.time() - getattr(self, "_oe_t", 0) > 3:
             self._oe_t = time.time(); self.show_relay(); self.show_offer()
@@ -1833,10 +1995,14 @@ class App(rbasic.BasicScreen, tk.Tk):
                     if targets:
                         frame = ov.draw_overlay(frame.copy(), targets, own, g.geometry(), g.a)
                 if self.preview_overlay.get() and g.tracker and not g.a.burn_overlay:
-                    tl = g.track_list()
-                    if tl:
-                        frame = rtrk.draw_tracks(frame.copy(), tl)
+                    tl, marks = g.track_list(), g.marks()
+                    if tl or any(marks.values()):
+                        frame = rmk.draw_marks(frame.copy(), tl, marks, g.a.label_fields, self.spots)
+                if g.tracker:
+                    frame = self.draw_admin_areas(frame)
                 self.draw(frame, self.fs_compose(ok) if self.full else None)
+                if self.trk_mode in ("shape", "corners"):
+                    self.draw_shape()
             elif self.full:
                 self.fs_compose(ok)
             if g.frame is None:                               # started, but no picture yet

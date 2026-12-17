@@ -5,6 +5,7 @@
 import html
 
 import radarlink_about as about
+import radarlink_webmarks as wmk
 
 E = html.escape
 
@@ -65,12 +66,13 @@ th{color:#7c7;font-weight:normal}td:nth-child(2),th:nth-child(2){text-align:left
 #al div{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:2px 0}
 #al button,#info button,#tt button{font-size:14px;min-height:32px;background:#122;color:#fff;border:1px solid #c88;border-radius:5px;
  padding:3px 9px;cursor:pointer}#info button{border-color:#4a4;margin:4px 4px 0 0}
-#hint{display:none;color:#fc3;font-size:14px;padding:2px}#hint.on{display:block}
+#hint{display:none;position:absolute;left:0;right:0;top:6px;width:fit-content;max-width:90%;margin:0 auto;box-sizing:border-box;z-index:3;
+ line-height:1.3;color:#fc3;background:#012d;border-radius:5px;font-size:14px;padding:4px 10px;pointer-events:none}#hint.on{display:block}
 #duty{font-size:14px;color:#cfc;padding:2px 6px}#duty:empty{display:none}#duty.no{color:#fc3}
 #snd{color:#fc3;cursor:pointer;font-size:13px}
 #tt{display:none;max-width:1000px;margin:4px auto;text-align:left;font-size:13px;padding:0 6px}#tt.on{display:block}
 #tt .alarm td{color:#fc3}#tt .danger td{color:#f66}
-.k{pointer-events:auto;cursor:pointer}"""
+.k{pointer-events:auto;cursor:pointer}""" + wmk.CSS
 
 _VFOOT = (f'<div id="vfoot"><span id="clock"></span> &middot; {E(about.CREDIT)} &middot; v{E(about.VERSION)} &middot; '
           f'{E(about.COPYRIGHT)}</div>')
@@ -78,22 +80,24 @@ _VFOOT = (f'<div id="vfoot"><span id="clock"></span> &middot; {E(about.CREDIT)} 
 VIEWER_BODY = f"""
 <div id="s"><b>RadarLink</b> <span class="dim">by {E(about.DESIGNER)}</span> &middot;
 <a href="/snapshot" target="_blank">snapshot</a> &middot; {_NAV} &middot; <span id="st"></span></div>
-<div id="al"></div><div id="hint"></div>
-<div id="wrap"><div id="vp"><div id="zm"><img id="v" src="/stream?clean=1" alt="radar" draggable="false">
-<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g><g id="tk"></g></svg></div>
+<div id="al"></div>
+<div id="wrap"><div id="hint"></div><div id="vp"><div id="zm"><img id="v" src="/stream?clean=1" alt="radar" draggable="false">
+<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g><g id="tk"></g><g id="tz"></g></svg></div>{wmk.VIEW_HTML[0]}
 <div id="zc" class="min"><button id="tadd" title="New track: tap an echo" style="display:none">&#10010; Track</button>
+<button id="mark" title="Groups, places, guard zones and labels">Mark</button>
+<button id="rng" title="Range of the radar now" style="display:none">Range</button>
 <span id="zl">100%</span><button id="zo" title="Zoom out">&minus;</button>
 <button id="zi" title="Zoom in">+</button><button id="zf" title="Whole picture">Fit</button></div></div>
-<div id="bx"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>
+<div id="bx"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>{wmk.VIEW_HTML[1]}
 {_VFOOT}
 <div id="duty"></div>
-<div id="tt"><b>Manual tracks</b> <span id="snd"></span><table><thead><tr><th>Id</th><th>Name</th><th>Brg</th>
+<div id="tt"><b>Manual tracks</b> <span id="snd"></span><table><thead><tr><th>Id</th><th>Name</th><th>Type</th><th>Identity</th><th>Brg</th>
 <th>Dist</th><th>Spd</th><th>Crs</th><th>CPA</th><th>TCPA</th><th>State</th><th>Note</th></tr></thead><tbody id="ttb"></tbody></table></div>
 <div id="tp"><div id="own"></div><table><thead><tr><th>#</th><th>Name</th><th>Brg</th><th>Dist</th>
 <th>Spd</th><th>Crs</th><th>CPA</th><th>TCPA</th><th>Status</th><th>Age</th></tr></thead>
 <tbody id="tb"></tbody></table><div id="ns" class="dim"></div></div>"""
 
-VIEWER_JS = r"""
+VIEWER_JS = wmk.DRAW_JS + r"""
 const $=id=>document.getElementById(id), SVG='http://www.w3.org/2000/svg';
 const n=(v,d=1)=>v==null?'-':v.toFixed(d);
 const LS=window.localStorage||{};
@@ -139,7 +143,7 @@ function table(){const tb=$('tb');tb.replaceChildren();const o=O.own||{};
 const opn=o=>o.rank+' '+o.name+' (No. '+o.number+')';
 function duty(){const d=$('duty');d.classList.toggle('no',!O.duty);      // the operator is sent to signed-in users only
  d.textContent=O.login?(O.duty?'Operator on duty: '+opn(O.duty):'\u26a0 No operator selected'):'';}
-let OT=0;                 // time of the last good update: alarms only sound while RadarLink is reachable
+let OT=0,MODE=null;                 // time of the last good update: alarms only sound while RadarLink is reachable
 async function overlay(){try{const r=await fetch(location.origin+'/api/overlay');if(!r.ok)throw new Error(r.status);
  O=await r.json();G=O.geom;OT=Date.now();
  tracks();duty();
@@ -206,54 +210,39 @@ document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;
  if(e.key==='+'||e.key==='=')zoomAt(1.25);else if(e.key==='-')zoomAt(0.8);else if(e.key==='0'){Z.z=1;Z.tx=Z.ty=0;zApply();}});
 window.addEventListener('resize',zApply);
 // ---- manual tracks and their alarms (changes only by logged-in operators)
-let MODE=null;            // null | 'add' | track id being re-clicked
-function tpost(b){return fetch(location.origin+'/api/tracks',{method:'POST',headers:{'Content-Type':'application/json'},
- body:JSON.stringify(b)}).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);overlay();return j;})
- .catch(e=>alert('Track: '+e.message));}
-function setMode(m,text){MODE=m;vp.classList.toggle('add',!!m);$('tadd').classList.toggle('on',m==='add');
- $('hint').textContent=text||'';$('hint').classList.toggle('on',!!m);}
-$('tadd').onclick=e=>{e.stopPropagation();setMode(MODE==='add'?null:'add','Tap the echo to track (Esc to cancel)');};
+function send(b){return fetch(location.origin+'/api/tracks',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify(b)}).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);overlay();return j;});}
+const tpost=b=>send(b).catch(e=>{alert(e.message);});
+$('tadd').onclick=e=>{e.stopPropagation();setMode(MODE==='add'?null:'add');};
 document.addEventListener('keydown',e=>{if(e.key==='Escape')setMode(null);});
 function picXY(e){const r=$('v').getBoundingClientRect();return [(e.clientX-r.left)*G.width/r.width,(e.clientY-r.top)*G.height/r.height];}
-vp.addEventListener('click',e=>{if(!MODE||!G||e.target.closest('#zc'))return;e.stopPropagation();const[x,y]=picXY(e);
- if(MODE==='add'){const name=prompt('Name for the new track (optional):','');if(name===null){setMode(null);return;}
-  tpost({action:'add',x,y,name});}
- else tpost({action:'move',id:MODE,x,y});setMode(null);});
-const TC={tracking:'#3cf',alarm:'#fc3',danger:'#f33'};
-function tracks(){const g=$('tk');g.replaceChildren();const T=O.tracks||[];$('tadd').style.display=O.operator?'':'none';
- if(!G)return;const s=G.width/800;
- for(const t of T){const c=t.state!=='tracking'?TC.alarm:t.danger?TC.danger:TC.tracking,r=Math.max(6,8*s);
-  const gg=el('g',{class:'k'+(t.state!=='tracking'||t.danger?' danger':'')},g);
-  el('path',{d:`M${t.x} ${t.y-r}L${t.x+r} ${t.y}L${t.x} ${t.y+r}L${t.x-r} ${t.y}Z`,fill:'none',stroke:c,'stroke-width':1.8*s},gg);
-  el('circle',{cx:t.x,cy:t.y,r:16*s,fill:'transparent'},gg);
-  if(t.vx!==t.x||t.vy!==t.y)el('line',{x1:t.x,y1:t.y,x2:t.vx,y2:t.vy,stroke:c,'stroke-width':1.6*s},gg);
-  const tx=el('text',{x:t.x+r+3*s,y:t.y-r,fill:c,'font-size':13*s,'font-family':'sans-serif','font-weight':'bold'},gg);
-  tx.textContent=t.name+(t.state!=='tracking'?' ('+t.state.toUpperCase()+')':'');
-  gg.onclick=ev=>{if(MODE)return;ev.stopPropagation();tinfo(t,ev);};}
+function tracks(){$('tadd').style.display=$('rng').style.display=O.operator?'':'none';$('mark').textContent=O.operator?'Mark':'Labels';
+ if(!G)return;$('rng').textContent='Range '+G.range_nm+' NM';$('rng').classList.toggle('on',!!O.held);
+ drawMarks($('tk'),O.tracks,O.marks,labF()||O.label_fields||MK.def,G.width,G.height,pick);if(MODE)drawShape();
  alarms();ttable();}
-function tinfo(t,ev){const b=$('info');b.replaceChildren();
- const rows=[['Track',t.id+' '+t.name],['Bearing',n(t.brg)+'°'],['Distance',n(t.dist,2)+' NM'],['Speed',n(t.spd)+' kn'],
-  ['Course',n(t.crs)+'°'],['CPA',n(t.cpa,2)+' NM'],['TCPA',n(t.tcpa)+' min'],['State',t.state],
-  ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.operator?opn(t.operator):t.by||'-']];
- for(const[k,v]of rows){const d=document.createElement('div');d.textContent=k+': '+v;b.appendChild(d);}
- if(O.operator){const add=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=e=>{e.stopPropagation();b.style.display='none';f();};b.appendChild(x);};
-  add('Rename',()=>{const nm=prompt('Track name:',t.name);if(nm===null)return;const nt=prompt('Note:',t.note||'');
-   tpost({action:'edit',id:t.id,name:nm,note:nt===null?t.note:nt});});
-  add('Re-click',()=>setMode(t.id,'Tap where '+t.name+' is now (Esc to cancel)'));
-  if(t.state!=='tracking')add('Confirm',()=>tpost({action:'confirm',id:t.id}));
-  add('Drop',()=>{if(confirm('Drop track '+t.name+'?'))tpost({action:'drop',id:t.id});});}
- const w=$('wrap').getBoundingClientRect();b.style.left=Math.min(ev.clientX-w.left+10,w.width-180)+'px';
- b.style.top=Math.max(ev.clientY-w.top-20,0)+'px';b.style.display='block';}
+const sttx=t=>t.state!=='tracking'?t.state.toUpperCase():t.quality||t.state;
+// range entered by the operator when the radar does not send it
+const RANGES=[0.125,0.25,0.5,0.75,1,1.5,2,3,4,6,8,12,16,24,32,36,48,64,72,96];
+$('rng').onclick=ev=>{ev.stopPropagation();const b=$('info');b.replaceChildren();const t=document.createElement('div');
+ t.textContent=G.range_source==='RSD'?'Range '+G.range_nm+' NM is sent by the radar':'Range of the radar now:';b.appendChild(t);
+ const add=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=e=>{e.stopPropagation();b.style.display='none';f();};b.appendChild(x);};
+ if(O.held)add(G.range_nm+' NM is right - go on',()=>tpost({action:'range_ok'}));
+ if(G.range_source!=='RSD'){for(const r of RANGES)add((r===G.range_nm?'\u25cf ':'')+r,()=>tpost({action:'range',nm:r}));
+  add('Other...',()=>{const v=parseFloat(prompt('Range of the radar now (NM):',G.range_nm));if(v>0)tpost({action:'range',nm:v});});}
+ const w=$('wrap').getBoundingClientRect();b.style.left=Math.max(0,Math.min(ev.clientX-w.left-100,w.width-260))+'px';
+ b.style.top='8px';b.style.display='block';};
 const SHUT=new Set();     // alert messages closed in this browser (a new alarm has a new id and shows again)
 function alarms(){const all=O.alarms||[],A=all.filter(a=>!SHUT.has(a.id)),box=$('al');
  for(const id of [...SHUT])if(!all.some(a=>a.id===id))SHUT.delete(id);box.replaceChildren();
  box.classList.toggle('on',A.length>0);box.classList.toggle('quiet',A.every(a=>a.acked||!a.active));
- for(const a of A){const d=document.createElement('div');const sp=document.createElement('span');
-  sp.textContent='⚠ '+a.name+' ('+a.track+'): '+a.text+(a.active?'':' - recovered')+(a.acked?' [silenced]':'')+' - '+a.age_s+' s ago';d.appendChild(sp);
-  const t=(O.tracks||[]).find(x=>x.id===a.track);
-  if(O.operator&&t){const add=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=f;d.appendChild(x);};
-   add('Re-click',()=>setMode(t.id,'Tap where '+t.name+' is now (Esc to cancel)'));add('Confirm',()=>tpost({action:'confirm',id:t.id}));
-   add('Drop',()=>{if(confirm('Drop track '+t.name+'?'))tpost({action:'drop',id:t.id});});}
+ const held=A.filter(a=>a.kind==='check');
+ for(const a of A){if(a.kind==='check'&&a!==held[0])continue;const d=document.createElement('div');const sp=document.createElement('span');
+  sp.textContent=a.kind==='check'?'⚠ '+a.text+'. '+held.length+(held.length>1?' tracks':' track')+' held - '+a.age_s+' s ago':'⚠ '+a.name+' ('+a.track+'): '+a.text+(a.active?'':a.kind==='zone'?' - over':' - recovered')+(a.acked?' [silenced]':'')+' - '+a.age_s+' s ago';d.appendChild(sp);
+  const t=(O.tracks||[]).concat((O.marks||{}).groups||[]).find(x=>x.id===a.track);
+  if(O.operator&&t&&t.state==='check'){const x=document.createElement('button');x.textContent='Check range';
+   x.onclick=e=>$('rng').onclick(e);d.appendChild(x);}
+  else if(O.operator&&t&&a.kind!=='zone'){const add=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=f;d.appendChild(x);};
+   add(t.kind?'Draw again':'Re-click',()=>again(t));add('Confirm',()=>tpost({action:'confirm',id:t.id}));add('Drop',()=>dropIt(t));}
   box.appendChild(d);}
  if(A.length){const d=document.createElement('div');const x=document.createElement('button');
   if(O.operator){x.textContent='Silence alarms';x.onclick=()=>{for(const a of A)SHUT.add(a.id);alarms();tpost({action:'silence'});};}
@@ -261,11 +250,7 @@ function alarms(){const all=O.alarms||[],A=all.filter(a=>!SHUT.has(a.id)),box=$(
   d.appendChild(x);const c=document.createElement('button');c.textContent='\u2715 Close';
   c.title='Close this message here; the track stays marked';c.onclick=()=>{for(const a of A)SHUT.add(a.id);alarms();};
   d.appendChild(c);box.appendChild(d);}}
-function ttable(){const T=O.tracks||[];$('tt').classList.toggle('on',T.length>0);const tb=$('ttb');tb.replaceChildren();
- for(const t of T){const tr=document.createElement('tr');if(t.state!=='tracking')tr.className='alarm';else if(t.danger)tr.className='danger';
-  for(const c of [t.id,t.name,n(t.brg),n(t.dist,2),n(t.spd),n(t.crs),n(t.cpa,2),n(t.tcpa),t.state,t.note||'']){
-   const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}
-  tr.onclick=ev=>tinfo(t,ev);tb.appendChild(tr);}}
+""" + wmk.EDIT_JS + r"""
 // alarm sound: browsers allow it only after the page has been touched once
 let AC=null,MUTE=false;
 document.addEventListener('pointerdown',()=>{if(!AC){try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}
@@ -274,7 +259,7 @@ function beep(){if(!AC||AC.state!=='running')return;const t=AC.currentTime;
  for(const k of [0,0.3]){const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=880;o.connect(g);g.connect(AC.destination);
   g.gain.setValueAtTime(0.25,t+k);g.gain.setValueAtTime(0,t+k+0.18);o.start(t+k);o.stop(t+k+0.2);}}
 setInterval(()=>{const fresh=Date.now()-OT<5000;
- if(!fresh&&O&&O.alarms&&O.alarms.length){O.alarms=[];O.tracks=[];tracks();}      // RadarLink gone: no stale alarms
+ if(!fresh&&O&&O.alarms&&O.alarms.length){O.alarms=[];O.tracks=[];O.marks={};tracks();}      // RadarLink gone: no stale alarms
  const A=(O&&O.alarms)||[],ring=fresh&&A.some(a=>a.active&&!a.acked&&!SHUT.has(a.id))&&!MUTE;
  $('snd').textContent=A.length&&(!AC||AC.state!=='running')?'(tap the page to allow the alarm sound)':'';if(ring)beep();},2000);"""
 
@@ -388,7 +373,11 @@ TCPA &lt; <input type="number" id="tcpa_min" step="1" min="0"> min</div>
 brightness &ge; <input type="number" id="trk_min_val" min="0" max="255">
 <span class="note">what counts as an echo (saturation 0 = brightness only)</span></div>
 <div class="row"><label>Top speed</label><input type="number" id="trk_max_kn" min="5" max="200" step="1"> kn
-<span class="note">a jump faster than this raises an alarm</span></div>
+<span class="note">echoes further away than this allows are not taken</span></div>
+<div class="row"><label>No echo</label>alarm after <input type="number" id="trk_coast_s" min="5" max="120" step="1"> s
+<span class="note">until then the track goes on as "estimated"</span></div>
+<div class="row"><label>Trail</label><input type="number" id="trk_trail_min" min="0" max="60" step="1"> min
+<span class="note">0 = off. Ignore areas are drawn in the RadarLink window (Overlay tab)</span></div>
 <div class="row"><label>OceanEye</label><label style="min-width:0"><input type="checkbox" id="alarms_to_oceaneye"> send track alarms to OceanEye</label></div>
 <div class="row"><label></label><button class="p" id="apply_trk">Apply tracking settings</button></div>
 
@@ -452,7 +441,7 @@ for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{const[f,q,s]
 $('res').onchange=()=>{if($('res').value){const[w,h]=$('res').value.split('x');setv('width',w);setv('height',h);}};
 $('apply_cap').onclick=()=>send(CAP);$('apply_ser').onclick=()=>send(SER);$('apply_ovl').onclick=()=>send(OVL);
 $('apply_site').onclick=()=>send(SITE);
-$('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','alarms_to_oceaneye']);
+$('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','trk_coast_s','trk_trail_min','alarms_to_oceaneye']);
 $('apply_rec').onclick=()=>send(['rec_on','rec_interval','rec_max_gb']);
 async function recst(){try{const r=await fetch(location.origin+'/api/rec/status');const s=await r.json();
  $('recst').textContent=s.count+' pictures, '+(s.bytes/1073741824).toFixed(2)+' GB used ('+s.used_pct+'%)'+
@@ -635,7 +624,7 @@ PB_BODY = f"""
 <div id="none">Nothing recorded yet. Recording starts when RadarLink is streaming
 (turn it on in the RadarLink window, Recording tab).</div>
 <div id="pw"><div id="wrap"><img id="pic" alt="recorded radar picture">
-<svg id="ov" xmlns="http://www.w3.org/2000/svg"><g id="tg"></g></svg></div></div>
+<svg id="ov" xmlns="http://www.w3.org/2000/svg"><g id="tg"></g><g id="tk"></g></svg></div></div>
 <div id="ex"><div class="bar"><b>Export</b>
 <button id="seta">Set start</button><span id="a" class="note">-</span>
 <button id="setb">Set end</button><span id="b" class="note">-</span>
@@ -647,7 +636,7 @@ PB_BODY = f"""
 <div class="note" style="text-align:center">Saved pictures and clips carry the RadarLink credit and the time.
 Recorded pictures are what was sent (capture area applied).</div></div>"""
 
-PB_JS = r"""
+PB_JS = wmk.DRAW_JS + r"""
 const $=id=>document.getElementById(id), SVG='http://www.w3.org/2000/svg';
 let DAYS=[],T=[],i=0,playing=false,tmr=null,A=null,B=null,loading=false;
 function msg(t,bad){const m=$('msg');m.textContent=t;m.style.color=bad?'#f88':'#cfc';}
@@ -673,12 +662,7 @@ function draw(m){const g=$('tg');g.replaceChildren();$('ov').setAttribute('viewB
   e('circle',{cx:p.x,cy:p.y,r:Math.max(5,7*s),fill:'none',stroke:c,'stroke-width':1.6*s});
   if(p.vx!==p.x||p.vy!==p.y)e('line',{x1:p.x,y1:p.y,x2:p.vx,y2:p.vy,stroke:c,'stroke-width':1.6*s});
   const tx=e('text',{x:p.x+9*s,y:p.y-6*s,fill:c,'font-size':12*s,'font-family':'sans-serif'});tx.textContent=(p.num+' '+(p.name||'')).trim();}
- for(const t of m.tracks||[]){const c=t.state!=='tracking'?'#fc3':t.danger?'#f33':'#3cf',r=Math.max(6,8*s);
-  const e=(tg,a)=>{const x=document.createElementNS(SVG,tg);for(const k in a)x.setAttribute(k,a[k]);g.appendChild(x);return x;};
-  e('path',{d:`M${t.x} ${t.y-r}L${t.x+r} ${t.y}L${t.x} ${t.y+r}L${t.x-r} ${t.y}Z`,fill:'none',stroke:c,'stroke-width':1.8*s});
-  if(t.vx!==t.x||t.vy!==t.y)e('line',{x1:t.x,y1:t.y,x2:t.vx,y2:t.vy,stroke:c,'stroke-width':1.6*s});
-  const tx=e('text',{x:t.x+r+3*s,y:t.y-r,fill:c,'font-size':13*s,'font-family':'sans-serif'});
-  tx.textContent=t.name+(t.state!=='tracking'?' ('+t.state.toUpperCase()+')':'');}}
+ drawMarks($('tk'),m.tracks,m.marks,labF()||MK.def,m.w||800,m.h||800);}
 $('pic').onload=$('pic').onerror=()=>{loading=false;if(playing){clearTimeout(tmr);tmr=setTimeout(step,1000/Number($('spd').value));}};
 function step(){if(i<T.length-1){i++;show();}else play(false);}
 function play(on){playing=on;$('play').innerHTML=on?'&#10074;&#10074; Pause':'&#9654; Play';clearTimeout(tmr);

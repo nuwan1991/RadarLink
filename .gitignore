@@ -17,3 +17,4 @@ updates/
 operators.json*
 operator_log.csv
 /splash/
+track_history*.csv

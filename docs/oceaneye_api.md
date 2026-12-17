@@ -72,7 +72,7 @@ Requests from web pages on other addresses are allowed (CORS `*`, with `X-RadarL
 | `GET /oe/v1/state` | Everything in one call: `site`, `health`, `geometry`, `targets`, `tracks` |
 | `GET /oe/v1/geometry` | `area_mode`, picture `width`/`height`, `geometry` |
 | `GET /oe/v1/targets` | Radar targets (TTM/TLL from the radar's serial output) and own ship |
-| `GET /oe/v1/tracks` | Manual tracks; `alarms` included only when sharing is on |
+| `GET /oe/v1/tracks` | Manual tracks and groups; `alarms` included only when sharing is on |
 | `GET /oe/v1/alarms` | Track alarms (403 unless "Send track alarms to OceanEye" is on) |
 | `GET /oe/v1/picture` | Latest clean picture (JPEG; `?fmt=png` gives PNG when the site has PNG on) |
 | `GET /oe/v1/stream` | Clean live stream, `multipart/x-mixed-replace` (MJPEG; `?fmt=png` as above) |
@@ -108,7 +108,7 @@ OceanEye draws its own.
                "oldest": 1797027189.8, "newest": 1797068659.8, "covers_days": 35.2, "error": ""},
  "disk": {"free_gb": 120.5, "total_gb": 250.0},
  "program": {"state": "ok", "version": "2.0.0", "error": null, "changed": 0, "checked": 1797068600.2},
- "viewers": 2, "tracks": {"count": 3, "alarms_active": 1}}
+ "viewers": 2, "tracks": {"count": 3, "groups": 1, "alarms_active": 1}}
 ```
 
 `ok` is true when there is a live picture and the radar serial data is connected (if it is used).
@@ -145,7 +145,7 @@ Here `cx`, `cy` is the radar centre and `r` is the pixel radius of `range_nm`.
 
 ```json
 {"time_utc": "...", "alarms_enabled": true,
- "tracks": [{"id": "T3", "name": "Pilot boat", "note": "inbound", "state": "tracking", "by": "radar PC",
+ "tracks": [{"id": "T3", "name": "Pilot boat", "note": "inbound", "state": "tracking", "quality": "good", "by": "radar PC",
              "x": 361.1, "y": 524.4, "vx": 340.2, "vy": 498.0, "age_s": 0.6,
              "brg": 247.3, "dist": 3.54, "spd": 13.1, "crs": 336.4, "cpa": 3.42, "tcpa": -2.4,
              "lat": 6.92716, "lon": 79.76951, "danger": false}],
@@ -156,7 +156,11 @@ Here `cx`, `cy` is the radar centre and `r` is the pixel radius of `range_nm`.
 
 | Field | Meaning |
 |---|---|
-| `state` | `tracking`, `lost`, `confused` or `jumping` |
+| `state` | `tracking`, `lost`, `confused`, `jumping`, or `check` (from 2.2.0: the picture changed as a whole, tracks are held until the range is confirmed) |
+| `type` | From 2.2.0: `unknown`, `merchant`, `fishing`, `naval` or `small`. Set by the operator. |
+| `identity` | From 2.2.0: `unknown`, `friendly`, `neutral`, `suspect` or `hostile`. Set by the operator. |
+| `quality` | From 2.2.0: `good`, `weak`, `estimated` (no echo at the moment, position predicted) or `lost` |
+| `age_s` | Seconds since the echo was last seen |
 | `brg` | True bearing from the radar, in degrees |
 | `dist` | Distance from the radar, in NM |
 | `spd` / `crs` | Speed in knots and true course |
@@ -170,7 +174,35 @@ Alarm fields:
 - `active: false` means the track recovered.
 - `acked: true` means an operator silenced it.
 
-Values that are not known yet are `null`.
+- `kind` is the state that raised the alarm. From 2.2.0 it can also be `zone` (the track or group entered or left a
+  guard zone; `zone` is then the id of the zone, and `active: false` means it is over) and `splitting` (groups only).
+- `track` is the id of the track, or of the group (`G1`) when the alarm belongs to a group.
+
+#### groups (from 2.2.0)
+Several echoes followed and labelled as one. They are a separate list beside `tracks`, so a program that reads only
+`tracks` sees no change. A group has the fields of a track, and these:
+
+```json
+"groups": [{"id": "G1", "name": "Fishing fleet", "kind": "moving", "type": "fishing", "identity": "neutral",
+            "x": 412.0, "y": 388.5, "a": 46.2, "b": 31.0, "ang": 30.0,
+            "long_nm": 1.1, "wide_nm": 0.74, "ang_true": 30.0,
+            "count": 5, "count_by": "estimate", "tracks": ["T3"], "state": "tracking", "brg": 301.2, "...": "..."}]
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `moving` (follows its echoes) or `fixed` (an area that stays, such as a fishing ground) |
+| `x`, `y`, `a`, `b`, `ang` | The ellipse on the picture: centre, half axes in pixels, and the angle of axis `a` clockwise from up |
+| `long_nm`, `wide_nm`, `ang_true` | The same shape in NM (full length and width) and the true direction of its length |
+| `count`, `count_by` | Number of targets: RadarLink's `estimate` from separate echoes, or typed by the `operator` |
+| `tracks` | Ids of the single tracks inside it |
+| `state` | As for a track, and `splitting` (an echo has left the group) |
+| `quality` | As for a track, or `fixed` |
+| `cpa`, `tcpa` | Of the nearest edge of the group, not its centre |
+
+Places and guard zones are not sent. Guard zone alarms are, with the other alarms.
+
+Values that are not known yet are `null`. From 2.2.0 this includes `crs` of a target that hardly moves.
 
 ### operator on duty (from 2.1.0)
 `health`, `targets` and `state` carry `operator`: the person on duty at the radar PC, or `null` when nobody

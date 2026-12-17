@@ -25,6 +25,7 @@ import radarlink_accounts as racc
 import radarlink_devices as rdev
 import radarlink_operators as rops
 import radarlink_server as rs
+import radarlink_tracks as rtrk
 
 APP = about.APP_NAME
 ADMIN_IDLE_S = 600
@@ -42,12 +43,13 @@ class BasicScreen:
     # ================================================================= basic bar
     def build_basic(self):
         """The bar of the basic screen (the admin toolbar takes its place after the admin login)."""
-        ttk.Style(self).configure("Big.TButton", font=("Segoe UI", 11), padding=(9, 8))
+        ttk.Style(self).configure("Big.TButton", font=("Segoe UI", 11), padding=(9, 8), width=0)
         bar = self.basic_bar = ttk.Frame(self, padding=6)
         big = lambda text, cmd: ttk.Button(bar, text=text, command=cmd, style="Big.TButton")
         self.bb_dev = big("Capture device ▾", self.device_menu); self.bb_dev.pack(side="left")
         self.bb_run = big("▶ Start", self.toggle_run); self.bb_run.pack(side="left", padx=(5, 0))
-        self.bb_add = big("+ Add track", self.trk_add_mode); self.bb_add.pack(side="left", padx=(5, 0))
+        self.bb_add = big("+ Track", self.trk_add_mode); self.bb_add.pack(side="left", padx=(5, 0))
+        self.bb_mark = big("Mark ▾", self.mark_menu); self.bb_mark.pack(side="left", padx=(5, 0))
         big("Snapshot", self.snapshot).pack(side="left", padx=(5, 0))
         big("⛶ Full screen", lambda: self.toggle_full(True)).pack(side="left", padx=(5, 0))
         self.bb_op = tk.Button(bar, font=("Segoe UI", 11), padx=9, pady=6, relief="groove", command=self.operator_dialog)
@@ -273,6 +275,7 @@ class BasicScreen:
             self.cancel_mode(); return
         if not self.tracker or self.g.clean_frame is None:
             messagebox.showinfo(APP, "There is no radar picture yet."); return
+        self.cancel_mode()
         self.trk_mode = "add"
         self.canvas.config(cursor="crosshair")
         self.trk_hint.config(text="Touch the target on the picture to start a track (Esc cancels)", font=("Segoe UI", 12, "bold"))
@@ -296,7 +299,7 @@ class BasicScreen:
     # ================================================================= operator on duty
     def show_operator(self):
         op = self.operators.duty
-        text = (cut(rops.short(op), 30) + " ▾") if op else "⚠ No operator selected ▾"
+        text = (cut(rops.short(op), 24) + " ▾") if op else "⚠ No operator ▾"
         for b in (self.bb_op, self.ab_op):
             if b.cget("text") != text:
                 b.config(text=text, bg=self.op_bg if op else AMBER_BG, fg="black" if op else "white",
@@ -444,7 +447,7 @@ class BasicScreen:
         """The one line at the bottom of the full screen; it hides after a few seconds."""
         ln = self.fs_line = tk.Frame(self.canvas, bg="#10241a")
         self.fs_btn = {}
-        for key, text, cmd in (("add", "+ Track", self.trk_add_mode), ("silence", "Silence", self.close_alarms),
+        for key, text, cmd in (("add", "+ Track", self.trk_add_mode), ("mark", "Mark", self.mark_menu), ("range", "Range", self.range_menu), ("silence", "Silence", self.close_alarms),
                                ("out", " − ", lambda: self.zoom_by(1 / 1.25)), ("fit", "Fit", self.zoom_fit),
                                ("in", " + ", lambda: self.zoom_by(1.25)), ("data", "Data off", self.fs_toggle_data),
                                ("op", "Operator", self.operator_dialog), ("exit", "Exit full screen", lambda: self.toggle_full(False))):
@@ -502,7 +505,7 @@ class BasicScreen:
         """[(corner, [(text, colour), ...])] written over the full-screen picture. Alarms always show."""
         g, out = self.g, []
         op = self.operators.duty
-        tracks = g.track_list() if g and g.tracker else []
+        tracks = g.marks(trail=False)["groups"] + g.track_list(trail=False) if g and g.tracker else []
         alarms = self.open_alarms(g.tracker.snapshot()[1]) if g and g.tracker else []
         if self.fs_data:
             out.append(("nw", [(self.v["site_name"].get() or APP, "#dff5e6"),
@@ -529,14 +532,13 @@ class BasicScreen:
                     rows = []
                     for t in tracks[:12]:
                         col = "#ffc04d" if t["state"] != "tracking" else "#ff7b7b" if t["danger"] else "#8fd8ff"
-                        s = (f"{cut(t['name'], 14)}   {num(t['brg'])}°  {num(t['dist'], 2)} NM   {num(t['spd'])} kn  "
+                        s = (f"{cut(t['name'], 14)}{' (' + str(t['count']) + ')' if 'kind' in t else ''}   {num(t['brg'])}°  {num(t['dist'], 2)} NM   {num(t['spd'])} kn  "
                              f"{num(t['crs'])}°   CPA {num(t['cpa'], 2)} / {num(t['tcpa'])} min")
-                        rows.append((s + ("" if t["state"] == "tracking" else f"   {t['state'].upper()}"), col))
+                        rows.append((s + ("" if t["state"] == "tracking" and t["quality"] != "estimated" else f"   {t['state'].upper() if t['state'] != 'tracking' else 'EST'}"), col))
                     if len(tracks) > 12:
                         rows.append((f"and {len(tracks) - 12} more", "#dff5e6"))
                     out.append(("se", rows))
-        top = [(f"⚠ {a['name']} ({a['track']}): {a['text']}" + ("" if a["active"] else " - recovered")
-                + (" [silenced]" if a["acked"] else ""), "#ffffff") for a in alarms[:4]]
+        top = [(line, "#ffffff") for line in rtrk.alarm_lines(alarms)[:4]]
         if top:
             ring = any(a["active"] and not a["acked"] for a in alarms)
             out.append(("alarm" if ring else "quiet", top))
