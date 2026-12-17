@@ -8,7 +8,7 @@ import base64
 
 APP_NAME = "RadarLink"
 TAGLINE = "Radar Capture & Remote Monitoring"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 DESIGNER = "LCDR (L) WKMND Bandara"
 CREDIT = f"{APP_NAME} by {DESIGNER}"
 DESIGNED_BY = f"Designed by {DESIGNER}"
@@ -40,6 +40,18 @@ GUIDE = [
         "Connect the radar's monitor output to the USB video capture card (use a VGA/DVI/HDMI splitter so the radar display is unaffected).",
         "Open RadarLink (start_radarlink.bat). On the Capture tab press Detect and choose the capture card, then press Start streaming.",
         "Open the web viewer address shown on the Network tab from any computer or phone that can reach this PC.",
+    ]),
+    ("Basic screen and admin login", [
+        "Ordinary users get the basic screen: capture device, start / stop, add track, snapshot, full screen and operator. Press Admin login to see every setting. The window goes back to the basic screen on Log out admin, or after 10 minutes without use.",
+        "The basic screen is used once the user list (Network tab) has an admin with an own password. It can be turned off there.",
+    ]),
+    ("Operator on duty", [
+        "Press the operator button, then New operator the first time, or pick your name from the list. Number, rank and name are saved with every recorded picture, snapshot, clip and track, and are sent to OceanEye and to signed-in web users.",
+        "It is optional: without an operator everything works, with an amber reminder. Nobody is selected after a restart.",
+    ]),
+    ("Full screen and alerts", [
+        "Full screen writes the data over the picture. The line at the bottom hides after 5 seconds; move the mouse or touch the screen to bring it back. Esc leaves full screen.",
+        "Silence and close on an alert message stops the sound and takes it off this screen. The track stays marked, and a new alert shows again.",
     ]),
     ("Capture area", [
         "Full picture sends everything. Box sends a rectangle. Circle sends only the radar circle; everything outside it is sent as plain black, which costs almost no bandwidth.",

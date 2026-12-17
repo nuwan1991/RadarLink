@@ -5,6 +5,7 @@
 
     RadarLink-Setup-<v>.exe        installer for a new PC (or to update one by hand)
     RadarLink-<v>-update.rlu       signed update package (Install update from file…, or the ops room relay)
+    RadarLink-Offline-<v>.exe      one file that runs directly, nothing to install (offline PCs)
     RadarLink-<v>-portable.zip     copy-and-run folder, also signed
 
 Needs:  python -m pip install pyinstaller   and the release signing key, which is kept OUTSIDE the
@@ -31,6 +32,16 @@ def pyinstaller(*args):
     subprocess.run(cmd, cwd=HERE, check=True)
 
 
+def make_icon(name):
+    """Windows icon with every size, from assets\\<name>.png (replace the picture to change the icon)."""
+    from PIL import Image
+    os.makedirs(WORK, exist_ok=True)
+    ico = os.path.join(WORK, name + ".ico")
+    with Image.open(os.path.join(HERE, "assets", name + ".png")) as im:
+        im.convert("RGBA").save(ico, sizes=[(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
+    return ico
+
+
 def main():
     p = argparse.ArgumentParser(description="RadarLink release build")
     p.add_argument("--key", default=os.path.join(os.path.expanduser("~"), ".radarlink", "release_signing.key"))
@@ -40,10 +51,13 @@ def main():
     rel.load_private_key(a.key)                       # fail early if the key is missing or wrong
     os.makedirs(OUT, exist_ok=True)
 
+    site_ico, relay_ico = make_icon("icon"), make_icon("icon_relay")
+    common = ["--windowed", "--hidden-import", "serial.tools.list_ports", "--exclude-module", "pyvirtualcam",
+              "--icon", site_ico, "--icon", relay_ico,           # 0 = RadarLink, 1 = RadarLink Relay
+              "--add-data", f"{os.path.join(HERE, 'assets')}{os.pathsep}assets"]
     if not a.skip_app:
         shutil.rmtree(os.path.join(OUT, "app"), ignore_errors=True)
-        pyinstaller("--windowed", "--onedir", "--name", "RadarLink",
-                    "--hidden-import", "serial.tools.list_ports", "--exclude-module", "pyvirtualcam",
+        pyinstaller("--onedir", "--name", "RadarLink", *common,
                     "--distpath", os.path.join(OUT, "app"), os.path.join(HERE, "radarlink_gui.py"))
         shutil.copyfile(os.path.join(HERE, "LICENSE"), os.path.join(APP_DIR, "LICENSE.txt"))
     for n in os.listdir(APP_DIR):                     # only program files go in the signed list
@@ -68,11 +82,19 @@ def main():
                 z.write(full, os.path.join("RadarLink", os.path.relpath(full, APP_DIR)))
     print(f"[+] {port}")
 
+    pyinstaller("--onefile", "--name", f"RadarLink-Offline-{v}", *common,
+                "--add-data", f"{os.path.join(HERE, 'LICENSE')}{os.pathsep}.",
+                "--distpath", OUT, os.path.join(HERE, "radarlink_gui.py"))
+    print(f"[+] {os.path.join(OUT, f'RadarLink-Offline-{v}.exe')}")
+
     payload = os.path.join(WORK, "setup_payload")
     shutil.rmtree(payload, ignore_errors=True); os.makedirs(payload)
     shutil.copyfile(pkg, os.path.join(payload, "RadarLink-update.rlu"))
     shutil.copyfile(os.path.join(HERE, "LICENSE"), os.path.join(payload, "LICENSE.txt"))
-    pyinstaller("--windowed", "--onefile", "--name", f"RadarLink-Setup-{v}", "--distpath", OUT,
+    payload_icon = os.path.join(payload, "radarlink.ico")
+    shutil.copyfile(site_ico, payload_icon)
+    pyinstaller("--windowed", "--onefile", "--name", f"RadarLink-Setup-{v}", "--distpath", OUT, "--icon", site_ico,
+                "--add-data", f"{payload_icon}{os.pathsep}.",
                 "--add-data", f"{os.path.join(payload, 'RadarLink-update.rlu')}{os.pathsep}.",
                 "--add-data", f"{os.path.join(payload, 'LICENSE.txt')}{os.pathsep}.",
                 os.path.join(HERE, "radarlink_setup.py"))

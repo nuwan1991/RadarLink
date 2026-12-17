@@ -120,6 +120,7 @@ first check has finished, a few seconds after start-up.
 |---|---|
 | `ok` | The program files match the signed RadarLink release |
 | `modified` | Files were changed, added or removed, or the signature does not match; `changed` is how many. The site keeps running. |
+| `single` | Running from the single-file exe, which has no separate program files to check |
 | `unsigned` | The installed program's signed file list is missing |
 | `source` | Running from Python source (normal during development); `version` is `null` |
 | `error` | The check could not run; see `error` |
@@ -170,6 +171,22 @@ Alarm fields:
 - `acked: true` means an operator silenced it.
 
 Values that are not known yet are `null`.
+
+### operator on duty (from 2.1.0)
+`health`, `targets` and `state` carry `operator`: the person on duty at the radar PC, or `null` when nobody
+is selected (it is optional, and nobody is selected after a restart).
+
+```json
+"operator": {"number": "12345", "rank": "LCDR (L)", "name": "Bandara", "since_utc": "2026-12-16T18:30:12Z"}
+```
+
+- Each entry in `tracks` has its own `operator`: who was on duty when the track was added (or `null`).
+- `recording/meta` has the `operator` who was on duty when that picture was taken.
+- `targets` also has `site`, `range_nm`, `range_source` and `frame_age_s` (age of the picture), so one call
+  gives the location, range, age and operator together.
+
+These are personal details. They are sent with the access key only, and to web users only when login is on.
+Use HTTPS or the RadarLink Relay. The NMEA feed (TCP 10110) does not carry them.
 
 ### targets
 

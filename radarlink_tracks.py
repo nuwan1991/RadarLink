@@ -138,9 +138,9 @@ class Tracker(threading.Thread):
     def save(self):
         if not self.path:
             return
-        keep = ("id", "name", "note", "x", "y", "area", "created", "by")
+        keep = ("id", "name", "note", "x", "y", "area", "created", "by", "operator")
         d = {"next_no": self.next_no, "size": list(self.size) if self.size else None,
-             "tracks": [{k: t[k] for k in keep} for t in self.tracks.values()]}
+             "tracks": [{k: t.get(k) for k in keep} for t in self.tracks.values()]}
         tmp = self.path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -161,7 +161,7 @@ class Tracker(threading.Thread):
         self.log.append((time.time(), who or "-", text))
         del self.log[:-200]
 
-    def add(self, x, y, name="", note="", who=""):
+    def add(self, x, y, name="", note="", who="", operator=None):
         frame = self.g.clean_frame
         if frame is None:
             raise ValueError("No picture yet")
@@ -178,6 +178,7 @@ class Tracker(threading.Thread):
             self.tracks[tid] = {
                 "id": tid, "name": _clean_text(name, 24) or tid, "note": _clean_text(note, 120),
                 "x": e[0], "y": e[1], "area": e[2], "created": now, "by": who or "",
+                "operator": operator,              # on duty at the radar PC when added there
                 "state": "tracking", "seen": now, "misses": 0, "history": [(now, e[0], e[1])],
                 "vx": 0.0, "vy": 0.0}
             self.size = (w, h)
@@ -360,7 +361,7 @@ class Tracker(threading.Thread):
             tracks = [dict(t) for t in self.tracks.values()]
             alarms = [dict(al, age_s=round(now - al["t"])) for al in self.alarms]
         for t in tracks:
-            d = {k: t[k] for k in ("id", "name", "note", "state", "by")}
+            d = {k: t.get(k) for k in ("id", "name", "note", "state", "by", "operator")}
             d.update(x=round(t["x"], 1), y=round(t["y"], 1), age_s=round(now - t["seen"], 1))
             brg = dist = spd = crs = cpa = tcpa = lat = lon = None
             if geom and npp:

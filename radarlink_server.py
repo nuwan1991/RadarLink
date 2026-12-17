@@ -39,6 +39,7 @@ import radarlink_about as about
 import radarlink_accounts as racc
 import radarlink_control as rctl
 import radarlink_oceaneye as roe
+import radarlink_operators as rops
 import radarlink_overlay as ov
 import radarlink_palette as rpal
 import radarlink_record as rrec
@@ -278,7 +279,7 @@ SPEC = {
     "burn_overlay": (bool, None, None, "live"), "burn_boxes": (bool, None, None, "live"),
     "png_on": (bool, None, None, "live"), "png_colours": (int, 2, 64, "live"),
     "png_palette": (list, rpal.validate_palette, None, "live"),
-    "rec_on": (bool, None, None, "live"), "rec_interval": (int, 10, 60, "live"),
+    "rec_on": (bool, None, None, "live"), "rec_interval": (int, 10, 1800, "live"),
     "rec_max_gb": (float, 0.5, 2000, "live"),
     "trk_min_sat": (int, 0, 255, "live"), "trk_min_val": (int, 0, 255, "live"),
     "trk_max_kn": (float, 5, 200, "live"), "alarms_to_oceaneye": (bool, None, None, "live"),
@@ -292,7 +293,7 @@ DEFAULTS = {
     "area_mode": None, "circle": None, "boxes": [], "box_threshold": 3.0,
     "range_nm": 6.0, "orientation": "N", "north_corr": 0.0, "rsd_auto": True,
     "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
-    "burn_overlay": False, "burn_boxes": False,
+    "burn_overlay": False, "burn_boxes": False, "operators": None,       # radarlink_operators.OperatorBook (window)
     "png_on": False, "png_colours": 16, "png_palette": [],
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
@@ -416,12 +417,14 @@ def apply_settings(a, grabber, hub, stats, updates):
         elif typ in (int, float) and not lo <= v <= hi:
             raise ValueError(f"'{k}' must be between {lo} and {hi}")
         if k == "rec_interval" and v not in rrec.INTERVALS:
-            raise ValueError("'rec_interval' must be 10, 30 or 60 seconds")
+            raise ValueError("'rec_interval' must be one of " + ", ".join(map(str, rrec.INTERVALS)) + " seconds")
         clean[k] = v
     picture_keys = ("png_colours", "device", "width", "height", "area_mode")
     if "png_palette" not in clean and any(k in clean and clean[k] != getattr(a, k) for k in picture_keys):
         clean["png_palette"] = []        # different picture or number of colours: learn the colours again
     effects = set()
+    if a.operators and clean.get("device", a.device) != a.device:
+        a.operators.log("capture device changed", f"device {a.device} to {clean['device']}")
     for k, v in clean.items():
         if k in ("crop_x", "crop_y", "crop_w", "crop_h"):
             a.crop_box["xywh".index(k[-1])] = v
@@ -508,6 +511,13 @@ def make_handler(grabber, args, stats):
             else:
                 self.send_json({"error": msg}, 403)
             return False
+
+        def duty(self):
+            """Operator on duty at the radar PC, only for signed-in users."""
+            return rops.duty_of(args) if args.users else None
+
+        def tracks_out(self, tracks):
+            return tracks if args.users else rops.hide(tracks)
 
         def operator(self):
             return bool(args.users) and racc.allowed(self.who["role"], "operator")
@@ -703,7 +713,8 @@ def make_handler(grabber, args, stats):
                 trk = grabber.tracker
                 tracks, alarms = trk.snapshot(geom if w else None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
-                                "png": bool(args.png_on), "tracks": tracks, "alarms": alarms,
+                                "png": bool(args.png_on), "tracks": self.tracks_out(tracks), "alarms": alarms,
+                                "duty": self.duty(), "login": bool(args.users),
                                 "operator": self.operator(), "user": self.who["name"],
                                 "points": ov.project(targets, own, geom, args) if w else [],
                                 "targets": targets, "own": own,
@@ -712,7 +723,7 @@ def make_handler(grabber, args, stats):
                 trk = grabber.tracker
                 own = hub.state.snapshot_targets()[1] if hub else {}
                 tracks, alarms = trk.snapshot(None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
-                out = {"tracks": tracks, "utc": utc_iso(time.time()), "site": args.site_name}
+                out = {"tracks": self.tracks_out(tracks), "operator": self.duty(), "utc": utc_iso(time.time()), "site": args.site_name}
                 if args.alarms_to_oceaneye:
                     out["alarms"] = alarms
                 self.send_json(out)
@@ -732,7 +743,7 @@ def make_handler(grabber, args, stats):
                 self.send_json({"ports": rser.list_ports()})
             elif path == "/api/targets":
                 targets, own = hub.state.snapshot_targets() if hub else ([], {})
-                self.send_json({"targets": targets, "own": own,
+                self.send_json({"targets": targets, "own": own, "operator": self.duty(),
                                 "serial": hub.status() if hub else {"enabled": False}})
             elif path == "/api/nmea":
                 lines = hub.state.lines_since(0)[-100:] if hub else []
@@ -751,7 +762,8 @@ def make_handler(grabber, args, stats):
                 t = grabber.last_frame_time
                 if frame is None:
                     self.send_error(503, "No frame yet"); return
-                pic = rrec.credit(frame, local_time(t, args))      # every snapshot carries the credit
+                pic = rrec.credit(frame, local_time(t, args),      # every snapshot carries the credit
+                                  rops.strip_text(self.duty()) if args.users else "")
                 ok, buf = cv2.imencode(".png" if want_png else ".jpg", pic,
                                        [] if want_png else [cv2.IMWRITE_JPEG_QUALITY, 90])
                 if not ok:
@@ -818,6 +830,9 @@ def make_handler(grabber, args, stats):
                     m = rec.meta(float(arg("t")))
                     if not m:
                         self.send_json({"error": "Nothing recorded"}, 404); return
+                    if not args.users:
+                        m = {k: v for k, v in m.items() if k != "operator"}
+                        m["tracks"] = rops.hide(m.get("tracks"))
                     geom = m.get("geom")
                     m = dict(m, local=local_time(m["t"], args),
                              points=ov.project(m.get("targets") or [], m.get("own") or {}, geom, args) if geom else [])
@@ -828,7 +843,8 @@ def make_handler(grabber, args, stats):
                         self.send_error(404, "Nothing recorded"); return
                     if arg("credit") == "1":
                         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-                        data = rrec.credited_jpeg(img, local_time(t, args))
+                        data = rrec.credited_jpeg(img, local_time(t, args),
+                                                  operator=rec.operator_text(t) if args.users else "")
                         name = rrec.local_dt(t, args.tz_offset_h).strftime("radar_%Y%m%d_%H%M%S.jpg")
                         self.send_file(data, "image/jpeg", name); return
                     self.send_body(data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg",
@@ -837,7 +853,8 @@ def make_handler(grabber, args, stats):
                     t0, t1 = float(arg("from")), float(arg("to"))
                     if t1 < t0:
                         t0, t1 = t1, t0
-                    data, mime, ext, first = rec.export(t0, t1, arg("fmt", "mp4"), float(arg("fps", "5")))
+                    data, mime, ext, first = rec.export(t0, t1, arg("fmt", "mp4"), float(arg("fps", "5")),
+                                                        operators=bool(args.users))
                     name = rrec.local_dt(first, args.tz_offset_h).strftime(f"radar_%Y%m%d_%H%M%S.{ext}")
                     self.send_file(data, mime, name)
                 else:
@@ -872,7 +889,7 @@ def make_handler(grabber, args, stats):
                 elif sub == "/geometry":
                     self.send_json(geometry())
                 elif sub == "/targets":
-                    self.send_json(roe.targets(hub))
+                    self.send_json(roe.targets(args, grabber, hub))
                 elif sub == "/tracks":
                     self.send_json(roe.tracks(args, grabber, hub))
                 elif sub == "/alarms":
@@ -881,7 +898,8 @@ def make_handler(grabber, args, stats):
                     self.send_json({"alarms": roe.tracks(args, grabber, hub)["alarms"]})
                 elif sub == "/state":
                     self.send_json({"site": roe.site(args), "health": roe.health(args, grabber, hub, stats, rec),
-                                    "geometry": geometry(), "targets": roe.targets(hub),
+                                    "operator": rops.duty_of(args),
+                                    "geometry": geometry(), "targets": roe.targets(args, grabber, hub),
                                     "tracks": roe.tracks(args, grabber, hub)})
                 elif sub == "/picture":
                     _, data, t = grabber.wait_frame(-1, 0, clean=True, png=arg("fmt") == "png")

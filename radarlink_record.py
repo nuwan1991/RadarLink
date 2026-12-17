@@ -3,9 +3,10 @@
 # (c) 2026 LCDR (L) WKMND Bandara. All rights reserved.
 """Continuous recording at the radar site, playback and clip export.
 
-* One picture every 10, 30 or 60 s (the picture as sent: capture area applied, no burn-in),
+* One picture every 10 s to 30 min (INTERVALS; the picture as sent: capture area applied, no burn-in),
   stored exactly as already encoded for streaming (few-colour PNG when on, else JPEG).
-* With each picture: the time (UTC), picture geometry, own ship and radar targets.
+* With each picture: the time (UTC), picture geometry, own ship, radar targets, manual tracks and the
+  operator on duty (null = nobody selected).
 * Rolling storage: when the folder grows past the limit (default 5 GB) the oldest pictures go.
 * Snapshots and exported clips carry the credit strip; the stored pictures stay clean.
 
@@ -17,8 +18,13 @@ import cv2
 import numpy as np
 
 import radarlink_about as about
+import radarlink_operators as rops
 
-INTERVALS = (10, 30, 60)
+INTERVALS = (10, 30, 60, 120, 300, 600, 900, 1800)          # seconds between pictures
+
+
+def interval_text(s):
+    return f"{s} seconds" if s < 60 else "1 minute" if s == 60 else f"{s // 60} minutes"
 MAX_EXPORT_FRAMES = 3000
 EXPORT_FORMATS = ("mp4", "gif")
 
@@ -28,27 +34,52 @@ def local_dt(t, tz_h):
 
 
 # ---------------------------------------------------------------- credit strip
-def credit(frame, when=""):
-    """Picture with the credit strip added as a band below it (never covers the radar picture)."""
+def _text_w(text, fs):
+    return cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)[0][0]
+
+
+def strip_lines(when, operator, n):
+    """The strip text on n lines (operator "" = leave it out)."""
+    if n == 1:
+        return ["  |  ".join(x for x in (operator, when, about.CREDIT) if x)]
+    if n == 2:
+        return ["  |  ".join(x for x in (operator, when) if x), about.CREDIT]
+    return [operator, when, about.CREDIT]
+
+
+def strip_layout(w, texts):
+    """(number of lines, text size) that fits every (when, operator) in texts on a picture w pixels wide."""
+    best = max(0.35, min(0.7, w / 1600))
+    for n in (1, 2, 3):
+        lines = [x for t in texts for x in strip_lines(*t, n)]
+        fs = best
+        low = 0.4 if n < 3 else 0.2                                    # more lines before tiny text
+        while fs > low and max(_text_w(x, fs) for x in lines) > w - 8:
+            fs -= 0.02
+        if n == 3 or max(_text_w(x, fs) for x in lines) <= w - 8:
+            return n, fs
+
+
+def credit(frame, when="", operator="", layout=None):
+    """Picture with the credit strip added as a band below it (never covers the radar picture).
+    layout = strip_layout() of a whole clip, so all its pictures get the same height."""
     h, w = frame.shape[:2]
-    text = about.CREDIT + (f"  |  {when}" if when else "")
-    fs = max(0.35, min(0.7, w / 1600))
-    (tw, tht), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
-    while tw > w - 8 and fs > 0.25:                                    # narrow picture: smaller text
-        fs -= 0.05
-        (tw, tht), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+    n, fs = layout or strip_layout(w, [(when, operator)])
+    (_, tht), base = cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
     pad = max(3, int(5 * fs / 0.5))
-    band = (tht + base + 2 * pad + 1) // 2 * 2                          # even height for video codecs
+    step = tht + base + pad
+    band = (n * step + pad + 1) // 2 * 2                                # even height for video codecs
     img = np.zeros((h + band, w, 3), np.uint8)
     img[:h] = frame
     img[h:] = (24, 32, 24)
-    cv2.putText(img, text, (max(4, w - tw - 8), h + band - pad - base), cv2.FONT_HERSHEY_SIMPLEX, fs,
-                (225, 240, 225), 1, cv2.LINE_AA)
+    for i, text in enumerate(strip_lines(when, operator, n)):
+        cv2.putText(img, text, (max(4, w - _text_w(text, fs) - 8), h + pad + i * step + tht),
+                    cv2.FONT_HERSHEY_SIMPLEX, fs, (225, 240, 225), 1, cv2.LINE_AA)
     return img
 
 
-def credited_jpeg(frame, when="", quality=90):
-    ok, buf = cv2.imencode(".jpg", credit(frame, when), [cv2.IMWRITE_JPEG_QUALITY, quality])
+def credited_jpeg(frame, when="", quality=90, operator=""):
+    ok, buf = cv2.imencode(".jpg", credit(frame, when, operator), [cv2.IMWRITE_JPEG_QUALITY, quality])
     return buf.tobytes() if ok else None
 
 
@@ -100,19 +131,22 @@ class Recorder(threading.Thread):
         self.stop_event.set()
 
     def run(self):
-        while not self.stop_event.is_set():
+        done = None                                             # (interval, slot on the clock) already recorded
+        while not self.stop_event.wait(0.25):                  # short waits: a new setting applies at once
             a = self.a
-            iv = a.rec_interval if a.rec_interval in INTERVALS else 30
-            now = time.time()
-            nxt = (int(now) // iv + 1) * iv                    # on the clock: :00, :10, :20 ...
-            if self.stop_event.wait(max(0.05, nxt - now)):
-                break
             if not a.rec_on:
+                done = None
+                continue
+            iv = a.rec_interval if a.rec_interval in INTERVALS else 30
+            slot = (iv, int(time.time()) // iv)                # on the clock: 10:00, 10:05, 10:10 ...
+            if slot == done:
                 continue
             try:
-                self.sample()
+                if self.sample():                              # no signal: tries again until this slot ends
+                    done = slot
                 self.error = ""
             except OSError as e:
+                done = slot
                 self.error = f"Recording error: {e}"
                 print(f"[!] {self.error}")
 
@@ -121,7 +155,7 @@ class Recorder(threading.Thread):
         data = g.png if (a.png_on and g.png) else g.clean_jpeg
         t = g.last_frame_time
         if not data or not t or time.time() - t > 10 or t == self.last_t:
-            return                                              # no signal: leave a gap
+            return False                                        # no signal: leave a gap
         self.last_t = t
         hub = g.hub
         targets, own = hub.state.snapshot_targets() if hub else ([], {})
@@ -136,7 +170,8 @@ class Recorder(threading.Thread):
         w, h = g.out_size
         meta = {"t": round(t, 3), "f": name, "n": len(data), "w": w, "h": h,
                 "geom": g.geometry() if w else None, "own": own, "targets": targets,
-                "tracks": g.track_list() if getattr(g, "tracker", None) else []}
+                "tracks": g.track_list() if getattr(g, "tracker", None) else [],
+                "operator": rops.duty_of(a)}
         with open(os.path.join(folder, "index.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(meta, separators=(",", ":")) + "\n")
         with self.lock:
@@ -144,6 +179,7 @@ class Recorder(threading.Thread):
             self.times.insert(i, meta["t"]); self.files.insert(i, f"{day}/{name}"); self.sizes.insert(i, len(data))
             self.total += len(data)
         self.trim()
+        return True
 
     def trim(self):
         """Delete the oldest pictures until the folder is within the size limit."""
@@ -227,7 +263,7 @@ class Recorder(threading.Thread):
             return None
         path = hit[1]
         day, name = os.path.basename(os.path.dirname(path)), os.path.basename(path)
-        if self._meta_cache[0] != day:
+        if self._meta_cache[0] != day or name not in self._meta_cache[1]:      # other day, or recorded since
             cache = {}
             try:
                 with open(os.path.join(self.folder, day, "index.jsonl"), encoding="utf-8") as f:
@@ -251,8 +287,13 @@ class Recorder(threading.Thread):
         except OSError:
             return None, None
 
+    def operator_text(self, t):
+        """Strip text for the operator recorded at time t ("" for recordings made before operators were saved)."""
+        m = self.meta(t)
+        return rops.strip_text(m["operator"]) if m and "operator" in m else ""
+
     # ---- export
-    def export(self, t0, t1, fmt="mp4", fps=5.0):
+    def export(self, t0, t1, fmt="mp4", fps=5.0, operators=True):
         """Clip of the recorded pictures between t0 and t1 with the credit strip -> (bytes, mime, ext, first time)."""
         if fmt not in EXPORT_FORMATS:
             raise ValueError("Format must be mp4 or gif")
@@ -264,7 +305,7 @@ class Recorder(threading.Thread):
                              f"(up to {MAX_EXPORT_FRAMES})")
         fps = min(max(float(fps), 0.5), 30.0)
         size = None
-        frames = []
+        frames, texts = [], []
         for t in times:
             _, data = self.picture(t)
             img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
@@ -275,9 +316,12 @@ class Recorder(threading.Thread):
             if (img.shape[1], img.shape[0]) != size:
                 img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
             when = local_dt(t, self.a.tz_offset_h).strftime("%Y-%m-%d %H:%M:%S ") + (self.a.tz_label or "")
-            frames.append(credit(img, when))
+            frames.append(img)
+            texts.append((when, self.operator_text(t) if operators else ""))
         if not frames:
             raise ValueError("The recorded pictures could not be read")
+        layout = strip_layout(size[0], set(texts))
+        frames = [credit(f, *x, layout) for f, x in zip(frames, texts)]
         if fmt == "gif":
             return gif_bytes(frames, fps), "image/gif", "gif", times[0]
         fd, path = tempfile.mkstemp(suffix=".mp4")

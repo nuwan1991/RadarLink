@@ -56,6 +56,14 @@ Settings are saved in `radarlink_config.json`. `start_radarlink_console.bat` run
 | About tab | Designer details, version, copyright and the user guide |
 | Status bar | Input resolution, fps, frame size, estimated bandwidth per viewer, viewers connected |
 
+### Basic screen, admin login and operator
+Once the user list (Network tab) has an **admin with an own password**, RadarLink opens in the basic screen:
+capture device, Start / Stop, + Add track, Snapshot, Full screen, operator, About. **Admin login** shows every
+setting; it goes back by itself after 10 minutes without use. The first time you press **Log out admin**, RadarLink asks you to set that password. Until then the window shows every setting.
+
+**Operator on duty** (number, rank, name) is optional and needs no password. It is saved with recordings,
+snapshots, clips and tracks, written to `operator_log.csv`, and sent to OceanEye and to signed-in web users.
+
 ## Command-line usage (no window)
 ```bash
 pip install -r requirements.txt

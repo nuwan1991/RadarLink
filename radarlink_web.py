@@ -66,6 +66,7 @@ th{color:#7c7;font-weight:normal}td:nth-child(2),th:nth-child(2){text-align:left
 #al button,#info button,#tt button{font-size:14px;min-height:32px;background:#122;color:#fff;border:1px solid #c88;border-radius:5px;
  padding:3px 9px;cursor:pointer}#info button{border-color:#4a4;margin:4px 4px 0 0}
 #hint{display:none;color:#fc3;font-size:14px;padding:2px}#hint.on{display:block}
+#duty{font-size:14px;color:#cfc;padding:2px 6px}#duty:empty{display:none}#duty.no{color:#fc3}
 #snd{color:#fc3;cursor:pointer;font-size:13px}
 #tt{display:none;max-width:1000px;margin:4px auto;text-align:left;font-size:13px;padding:0 6px}#tt.on{display:block}
 #tt .alarm td{color:#fc3}#tt .danger td{color:#f66}
@@ -85,6 +86,7 @@ VIEWER_BODY = f"""
 <button id="zi" title="Zoom in">+</button><button id="zf" title="Whole picture">Fit</button></div></div>
 <div id="bx"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>
 {_VFOOT}
+<div id="duty"></div>
 <div id="tt"><b>Manual tracks</b> <span id="snd"></span><table><thead><tr><th>Id</th><th>Name</th><th>Brg</th>
 <th>Dist</th><th>Spd</th><th>Crs</th><th>CPA</th><th>TCPA</th><th>State</th><th>Note</th></tr></thead><tbody id="ttb"></tbody></table></div>
 <div id="tp"><div id="own"></div><table><thead><tr><th>#</th><th>Name</th><th>Brg</th><th>Dist</th>
@@ -134,10 +136,13 @@ function table(){const tb=$('tb');tb.replaceChildren();const o=O.own||{};
    const td=document.createElement('td');td.textContent=c;tr.appendChild(td);}tb.appendChild(tr);}
  const s=O.serial;$('ns').textContent='Serial '+s.port+' @ '+s.baud+': '+(s.connected?'connected':'not connected')+
   ' | '+s.rate+' sentences/s | NMEA TCP port '+s.tcp_port+' ('+s.tcp_clients+' clients)'+(s.error?' | '+s.error:'');}
+const opn=o=>o.rank+' '+o.name+' (No. '+o.number+')';
+function duty(){const d=$('duty');d.classList.toggle('no',!O.duty);      // the operator is sent to signed-in users only
+ d.textContent=O.login?(O.duty?'Operator on duty: '+opn(O.duty):'\u26a0 No operator selected'):'';}
 let OT=0;                 // time of the last good update: alarms only sound while RadarLink is reachable
 async function overlay(){try{const r=await fetch(location.origin+'/api/overlay');if(!r.ok)throw new Error(r.status);
  O=await r.json();G=O.geom;OT=Date.now();
- tracks();
+ tracks();duty();
  const f=O.png?'png':'jpeg';if(f!==FMT){FMT=f;$('v').src=SRC()+'&t='+Date.now();}
  $('ov').setAttribute('viewBox',`0 0 ${G.width} ${G.height}`);
  document.body.classList.toggle('tg',O.serial.enabled);drawDonut();draw();placeBoxes();if(O.serial.enabled)table();}catch(e){}}
@@ -229,7 +234,7 @@ function tracks(){const g=$('tk');g.replaceChildren();const T=O.tracks||[];$('ta
 function tinfo(t,ev){const b=$('info');b.replaceChildren();
  const rows=[['Track',t.id+' '+t.name],['Bearing',n(t.brg)+'°'],['Distance',n(t.dist,2)+' NM'],['Speed',n(t.spd)+' kn'],
   ['Course',n(t.crs)+'°'],['CPA',n(t.cpa,2)+' NM'],['TCPA',n(t.tcpa)+' min'],['State',t.state],
-  ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.by||'-']];
+  ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.operator?opn(t.operator):t.by||'-']];
  for(const[k,v]of rows){const d=document.createElement('div');d.textContent=k+': '+v;b.appendChild(d);}
  if(O.operator){const add=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=e=>{e.stopPropagation();b.style.display='none';f();};b.appendChild(x);};
   add('Rename',()=>{const nm=prompt('Track name:',t.name);if(nm===null)return;const nt=prompt('Note:',t.note||'');
@@ -239,7 +244,9 @@ function tinfo(t,ev){const b=$('info');b.replaceChildren();
   add('Drop',()=>{if(confirm('Drop track '+t.name+'?'))tpost({action:'drop',id:t.id});});}
  const w=$('wrap').getBoundingClientRect();b.style.left=Math.min(ev.clientX-w.left+10,w.width-180)+'px';
  b.style.top=Math.max(ev.clientY-w.top-20,0)+'px';b.style.display='block';}
-function alarms(){const A=O.alarms||[],box=$('al');box.replaceChildren();
+const SHUT=new Set();     // alert messages closed in this browser (a new alarm has a new id and shows again)
+function alarms(){const all=O.alarms||[],A=all.filter(a=>!SHUT.has(a.id)),box=$('al');
+ for(const id of [...SHUT])if(!all.some(a=>a.id===id))SHUT.delete(id);box.replaceChildren();
  box.classList.toggle('on',A.length>0);box.classList.toggle('quiet',A.every(a=>a.acked||!a.active));
  for(const a of A){const d=document.createElement('div');const sp=document.createElement('span');
   sp.textContent='⚠ '+a.name+' ('+a.track+'): '+a.text+(a.active?'':' - recovered')+(a.acked?' [silenced]':'')+' - '+a.age_s+' s ago';d.appendChild(sp);
@@ -249,9 +256,11 @@ function alarms(){const A=O.alarms||[],box=$('al');box.replaceChildren();
    add('Drop',()=>{if(confirm('Drop track '+t.name+'?'))tpost({action:'drop',id:t.id});});}
   box.appendChild(d);}
  if(A.length){const d=document.createElement('div');const x=document.createElement('button');
-  if(O.operator){x.textContent='Silence alarms';x.onclick=()=>tpost({action:'silence'});}
+  if(O.operator){x.textContent='Silence alarms';x.onclick=()=>{for(const a of A)SHUT.add(a.id);alarms();tpost({action:'silence'});};}
   else{x.textContent=MUTE?'Sound on here':'Mute here';x.onclick=()=>{MUTE=!MUTE;alarms();};}
-  d.appendChild(x);box.appendChild(d);}}
+  d.appendChild(x);const c=document.createElement('button');c.textContent='\u2715 Close';
+  c.title='Close this message here; the track stays marked';c.onclick=()=>{for(const a of A)SHUT.add(a.id);alarms();};
+  d.appendChild(c);box.appendChild(d);}}
 function ttable(){const T=O.tracks||[];$('tt').classList.toggle('on',T.length>0);const tb=$('ttb');tb.replaceChildren();
  for(const t of T){const tr=document.createElement('tr');if(t.state!=='tracking')tr.className='alarm';else if(t.danger)tr.className='danger';
   for(const c of [t.id,t.name,n(t.brg),n(t.dist,2),n(t.spd),n(t.crs),n(t.cpa,2),n(t.tcpa),t.state,t.note||'']){
@@ -266,7 +275,7 @@ function beep(){if(!AC||AC.state!=='running')return;const t=AC.currentTime;
   g.gain.setValueAtTime(0.25,t+k);g.gain.setValueAtTime(0,t+k+0.18);o.start(t+k);o.stop(t+k+0.2);}}
 setInterval(()=>{const fresh=Date.now()-OT<5000;
  if(!fresh&&O&&O.alarms&&O.alarms.length){O.alarms=[];O.tracks=[];tracks();}      // RadarLink gone: no stale alarms
- const A=(O&&O.alarms)||[],ring=fresh&&A.some(a=>a.active&&!a.acked)&&!MUTE;
+ const A=(O&&O.alarms)||[],ring=fresh&&A.some(a=>a.active&&!a.acked&&!SHUT.has(a.id))&&!MUTE;
  $('snd').textContent=A.length&&(!AC||AC.state!=='running')?'(tap the page to allow the alarm sound)':'';if(ring)beep();},2000);"""
 
 
@@ -321,7 +330,9 @@ Only the web live view uses it; VLC, the virtual camera and OceanEye keep JPEG. 
 <div class="row"><label>Record</label><input type="checkbox" id="rec_on">
 <span class="note">one picture with the targets, continuously</span></div>
 <div class="row"><label>One picture every</label><select id="rec_interval"><option value="10">10 seconds</option>
-<option value="30">30 seconds</option><option value="60">1 minute</option></select></div>
+<option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option>
+<option value="300">5 minutes</option><option value="600">10 minutes</option><option value="900">15 minutes</option>
+<option value="1800">30 minutes</option></select></div>
 <div class="row"><label>Keep up to</label><input type="number" id="rec_max_gb" step="0.5" min="0.5" max="2000"> GB
 <span class="note">oldest pictures are deleted first</span></div>
 <div class="row"><label></label><button class="p" id="apply_rec">Apply recording</button>
@@ -619,7 +630,7 @@ PB_BODY = f"""
 <button id="next" title="Next (right arrow)">&#9654;</button><button id="last" title="Latest picture">&#9197;</button>
 <select id="spd" title="Playback speed"><option value="1">1 picture/s</option><option value="2" selected>2 pictures/s</option>
 <option value="5">5 pictures/s</option><option value="10">10 pictures/s</option></select>
-<span id="tm"></span></div>
+<span id="tm"></span><span id="op" class="note"></span></div>
 <div class="bar"><input type="range" id="sl" min="0" max="0" value="0"></div>
 <div id="none">Nothing recorded yet. Recording starts when RadarLink is streaming
 (turn it on in the RadarLink window, Recording tab).</div>
@@ -642,7 +653,7 @@ let DAYS=[],T=[],i=0,playing=false,tmr=null,A=null,B=null,loading=false;
 function msg(t,bad){const m=$('msg');m.textContent=t;m.style.color=bad?'#f88':'#cfc';}
 async function J(u){const r=await fetch(location.origin+u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j;}
 function gb(b){return (b/1073741824).toFixed(2);}
-function status(s){$('st').textContent=(s.on?'Recording ON':'Recording OFF')+' - one picture every '+s.interval+' s | '+
+function status(s){$('st').textContent=(s.on?'Recording ON':'Recording OFF')+' - one picture every '+(s.interval<60?s.interval+' s':s.interval/60+' min')+' | '+
  s.count+' pictures | '+gb(s.bytes)+' of '+gb(s.max_bytes)+' GB ('+s.used_pct+'%)'+
  (s.oldest_local?' | from '+s.oldest_local+' to '+s.newest_local+' '+s.tz_label:'')+
  (s.covers_days?' | the limit holds about '+s.covers_days+' days at this rate':'')+(s.error?' | '+s.error:'');}
@@ -653,7 +664,8 @@ async function loadDays(keep){const j=await J('/api/rec/days');status(j.status);
 async function loadDay(toEnd){const j=await J('/api/rec/list?day='+$('day').value);const atEnd=i>=T.length-1;T=j.times;
  $('sl').max=Math.max(0,T.length-1);if(toEnd||atEnd)i=T.length-1;i=Math.min(i,T.length-1);show();}
 function show(){if(!T.length)return;$('sl').value=i;const t=T[i];loading=true;$('pic').src='/rec/frame?t='+t;
- J('/api/rec/meta?t='+t).then(m=>{$('tm').textContent=m.local;draw(m);}).catch(()=>{});}
+ J('/api/rec/meta?t='+t).then(m=>{$('tm').textContent=m.local;const o=m.operator;
+ $('op').textContent=o===undefined?'':o?'Operator: '+o.rank+' '+o.name+' (No. '+o.number+')':'No operator selected';draw(m);}).catch(()=>{});}
 function draw(m){const g=$('tg');g.replaceChildren();$('ov').setAttribute('viewBox','0 0 '+(m.w||1)+' '+(m.h||1));
  const s=(m.w||800)/800,col={normal:'#4f4',danger:'#f33',stale:'#aaa'};
  for(const p of m.points||[]){const c=col[p.style]||'#4f4';

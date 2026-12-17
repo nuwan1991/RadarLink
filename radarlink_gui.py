@@ -14,13 +14,16 @@ import cv2
 import radarlink_about as about
 import radarlink_control as rctl
 import radarlink_accounts as racc
+import radarlink_basic as rbasic
 import radarlink_oceaneye as roe
+import radarlink_operators as rops
 import radarlink_overlay as ov
 import radarlink_tls as rtls
 import radarlink_record as rrec
 import radarlink_release as rrelease
 import radarlink_server as rs
 import radarlink_serial as rser
+import radarlink_splash as rsplash
 import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 
@@ -37,7 +40,7 @@ DEFAULTS = {
     "host": "0.0.0.0", "port": 8080, "auth": True, "https_on": False,
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": os.path.join(HERE, "recordings"),
-    "autostart": False, "verbose": False,
+    "autostart": False, "verbose": False, "basic_on": True,
     "serial_on": False, "serial_port": "", "serial_baud": 38400, "nmea_port": 10110,
     "range_nm": 6.0, "orientation": "N", "north_corr": 0.0, "rsd_auto": True,
     "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
@@ -110,35 +113,6 @@ def photo_image(master, size):
     return img.subsample(k, k) if k > 1 else img
 
 
-class Splash(tk.Toplevel):
-    """Designer credit shown for a few seconds at start (click to close)."""
-
-    def __init__(self, master, seconds=3):
-        super().__init__(master)
-        self.overrideredirect(True)
-        self.configure(bg="#0b1f12")
-        self.photo = photo_image(self, 128)
-        f = tk.Frame(self, bg="#0b1f12", padx=26, pady=20, highlightthickness=2, highlightbackground="#2e7d32")
-        f.pack()
-        tk.Label(f, text=about.APP_NAME, font=("Segoe UI", 26, "bold"), fg="#9f9", bg="#0b1f12").pack()
-        tk.Label(f, text=about.TAGLINE, font=("Segoe UI", 11), fg="#cfe", bg="#0b1f12").pack()
-        tk.Label(f, image=self.photo, bg="#0b1f12").pack(pady=12)
-        tk.Label(f, text=about.DESIGNED_BY, font=("Segoe UI", 13, "bold"), fg="white", bg="#0b1f12").pack()
-        tk.Label(f, text=f"Version {about.VERSION}", font=("Segoe UI", 9), fg="#9c9", bg="#0b1f12").pack(pady=(6, 0))
-        tk.Label(f, text=about.COPYRIGHT, font=("Segoe UI", 9), fg="#9c9", bg="#0b1f12").pack()
-        self.update_idletasks()
-        w, h = self.winfo_reqwidth(), self.winfo_reqheight()
-        self.geometry(f"+{(self.winfo_screenwidth() - w) // 2}+{(self.winfo_screenheight() - h) // 3}")
-        self.attributes("-topmost", True)
-        for wdg in [self, f] + list(f.winfo_children()):
-            wdg.bind("<Button-1>", lambda _: self.close())
-        self.after(int(seconds * 1000), self.close)
-
-    def close(self):
-        if self.winfo_exists():
-            self.destroy()
-
-
 def alarm_beep():
     try:
         import winsound
@@ -147,13 +121,22 @@ def alarm_beep():
         pass
 
 
-class App(tk.Tk):
+class App(rbasic.BasicScreen, tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(f"{about.CREDIT} - Radar Capture & Remote Monitoring")
-        self.geometry("1200x760")
-        self.minsize(950, 640)
         self.g = self.srv = self.stats = None
+        self.withdraw()                                       # shown when the opening screen closes
+        self.title(f"{about.CREDIT} - Radar Capture & Remote Monitoring")
+        rsplash.set_icon(self, app_id=None if getattr(sys, "frozen", False) else "RadarLink.Site")
+        h = max(600, min(760, self.winfo_screenheight() - 110))                           # also fits 1366 x 768
+        self.geometry(f"1200x{h}+{max(0, (self.winfo_screenwidth() - 1200) // 2)}+"
+                      f"{max(0, (self.winfo_screenheight() - h - 80) // 2)}")
+        self.minsize(1080, 600)
+        self.loading = {"settings": False, "window": False, "start": False, "failed": ""}
+        self.prog_checked = False
+        rsplash.make_folder(HERE)
+        self.splash = rsplash.Splash(self, HERE, self.load_steps, self.splash_closed)
+        self.operators = rops.OperatorBook(HERE)
         self.preview_img = None
         self.v = {}
         cfg = dict(DEFAULTS)
@@ -169,14 +152,45 @@ class App(tk.Tk):
         self.panel_open = bool(cfg.get("panel_open", True))
         self.site_id = cfg.get("site_id") or roe.new_site_id()      # fixed identity of this site for OceanEye
         self.zoom, self.view_c, self.view = 1.0, None, None   # preview zoom (1 = whole picture), centre, mapping
+        self.loading["settings"] = True
+        self.splash.pump()
         self.build(cfg)
+        self.build_basic()
+        self.set_mode("basic" if self.basic_allowed() else "admin")
+        self.loading["window"] = True
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(300, self.tick)
-        Splash(self)
-        if cfg["autostart"] or "--start" in sys.argv:
-            self.after(500, self.start)
+        self.will_start = bool(cfg["autostart"] or "--start" in sys.argv)
+        if self.will_start:
+            self.after(50, self.auto_start)                   # behind the opening screen, never waiting for it
         rrelease.clean_leftovers()
         threading.Thread(target=self.check_program, args=(True,), daemon=True).start()
+
+    # ---------- opening screen ----------
+    def load_steps(self):
+        """The real start-up steps for the loading bar, and a problem to show (or '')."""
+        ld, g = self.loading, self.g
+        steps = [("Loading settings", ld["settings"]), ("Checking program files", self.prog_checked),
+                 ("Opening the window", ld["window"])]
+        if getattr(self, "will_start", True):
+            steps += [("Connecting capture device", bool(g and g.connected)),
+                      ("Starting stream", bool(g and g.last_frame_time))]
+        problem = ld["failed"]
+        if g and not g.connected and time.time() - ld["start"] > 5:
+            problem = "Capture device not found"
+        elif g and g.connected and not g.last_frame_time and time.time() - ld["start"] > 8:
+            problem = "No picture from the capture device"
+        return steps, problem
+
+    def auto_start(self):
+        self.loading["start"] = time.time()
+        self.start()
+        if not self.g:
+            self.loading["failed"] = "Streaming could not start"
+
+    def splash_closed(self):
+        self.deiconify(); self.lift()
+        self.after(100, self.focus_force)
 
     # ---------- config ----------
     def load_cfg(self):
@@ -238,7 +252,7 @@ class App(tk.Tk):
         os.replace(tmp, CONFIG)
 
     def to_args(self, c):
-        a = argparse.Namespace(**{k: c[k] for k in DEFAULTS if k not in ("auth", "autostart")})
+        a = argparse.Namespace(**{k: c[k] for k in DEFAULTS if k not in ("auth", "autostart", "basic_on")})
         a.crop = [c["crop_x"], c["crop_y"], c["crop_w"], c["crop_h"]] if c["area_mode"] == "box" else None
         a.crop_box = [c["crop_x"], c["crop_y"], c["crop_w"], c["crop_h"]]
         a.circle = [c["circle_cx"], c["circle_cy"], c["circle_r"]]
@@ -250,6 +264,7 @@ class App(tk.Tk):
         a.config_path = CONFIG
         a.users = list(c["users"]) if c["auth"] else []
         a.user = None
+        a.operators = self.operators
         return a
 
     # ---------- UI helpers ----------
@@ -284,7 +299,7 @@ class App(tk.Tk):
         elif "clam" in style.theme_names():
             style.theme_use("clam")
 
-        top = ttk.Frame(self, padding=6); top.pack(fill="x")
+        top = self.top_bar = ttk.Frame(self, padding=6); top.pack(fill="x")
         self.btn_start = ttk.Button(top, text="▶ Start streaming", command=self.start)
         self.btn_start.pack(side="left")
         self.btn_stop = ttk.Button(top, text="■ Stop", command=self.stop, state="disabled")
@@ -300,9 +315,8 @@ class App(tk.Tk):
         self.lbl_state = tk.Label(top, text="  STOPPED  ", bg="#777", fg="white",
                                   font=("Segoe UI", 10, "bold"))
         self.lbl_state.pack(side="right")
-        tk.Label(top, text=about.CREDIT + "   ", fg="#2e7d32", font=("Segoe UI", 9, "bold")).pack(side="right")
 
-        sb = ttk.Frame(self, padding=(6, 2)); sb.pack(fill="x", side="bottom")
+        sb = self.status_bar = ttk.Frame(self, padding=(6, 2)); sb.pack(fill="x", side="bottom")
         self.lbl_stats = ttk.Label(sb, text="")
         self.lbl_stats.pack(side="left")
         self.lbl_msg = ttk.Label(sb, text=about.COPYRIGHT, foreground="#555")
@@ -310,22 +324,17 @@ class App(tk.Tk):
 
         self.body = body = ttk.PanedWindow(self, orient="horizontal"); body.pack(fill="both", expand=True)
         self.left = left = ttk.Frame(body, padding=4); body.add(left, weight=0)
-        right = ttk.Frame(body, padding=(4, 2)); body.add(right, weight=1)
+        right = self.right = ttk.Frame(body, padding=(4, 2)); body.add(right, weight=1)
 
         nb = ttk.Notebook(left); nb.pack(fill="both", expand=True)
-        self.build_capture(nb, cfg)
-        self.build_stream(nb, cfg)
-        self.build_recording(nb, cfg)
-        self.build_network(nb, cfg)
-        self.build_system(nb, cfg)
-        self.build_serial(nb, cfg)
-        self.build_overlay(nb, cfg)
-        self.build_oceaneye(nb, cfg)
-        self.build_control(nb, cfg)
+        for part in (self.build_capture, self.build_stream, self.build_recording, self.build_network,
+                     self.build_system, self.build_serial, self.build_overlay, self.build_oceaneye, self.build_control):
+            part(nb, cfg)
+            self.splash.pump()                                # keeps the opening screen moving
         self.build_about(nb)
 
         # --- Preview (right): fills the window; zoom/pan change only this view, never the picture sent
-        pr = ttk.Frame(right); pr.pack(fill="x", side="bottom", pady=(2, 0))
+        pr = self.zoom_bar = ttk.Frame(right); pr.pack(fill="x", side="bottom", pady=(2, 0))
         ttk.Button(pr, text="−", width=3, command=lambda: self.zoom_by(1 / 1.25)).pack(side="left")
         ttk.Button(pr, text="+", width=3, command=lambda: self.zoom_by(1.25)).pack(side="left", padx=2)
         ttk.Button(pr, text="Fit", width=4, command=self.zoom_fit).pack(side="left")
@@ -340,7 +349,7 @@ class App(tk.Tk):
         self.alarm_txt = tk.Label(self.alarm_bar, bg="#8a1010", fg="white", font=("Segoe UI", 10, "bold"),
                                   justify="left", anchor="w")
         self.alarm_txt.pack(side="left", fill="x", expand=True, padx=6, pady=3)
-        ttk.Button(self.alarm_bar, text="Silence", command=self.trk_silence).pack(side="right", padx=4, pady=2)
+        ttk.Button(self.alarm_bar, text="✕ Silence and close", command=self.close_alarms).pack(side="right", padx=4, pady=2)
         self.trk_frame = ttk.Frame(right)
         cols = ("name", "brg", "dist", "spd", "crs", "cpa", "tcpa", "state", "note")
         self.tv_trk = ttk.Treeview(self.trk_frame, columns=cols, height=4, selectmode="browse")
@@ -362,22 +371,24 @@ class App(tk.Tk):
         self.canvas.bind("<ButtonRelease-1>", self.on_release)
         self.cv_img = self.canvas.create_image(0, 0, anchor="nw")
         self.cv_txt = self.canvas.create_text(0, 0, fill="#9f9", font=("Segoe UI", 12), justify="center")
-        self.preview_text("Not streaming\n\nPress ▶ Start streaming")
+        self.preview_text("Not streaming\n\nPress ▶ Start")
         self.canvas.bind("<MouseWheel>", self.on_wheel)
         self.canvas.bind("<ButtonPress-1>", self.on_press)
         self.canvas.bind("<B1-Motion>", self.on_drag)
         self.canvas.bind("<Double-Button-1>", lambda e: self.zoom_fit())
         self.canvas.bind("<Configure>", lambda e: self.preview_text())
         self.bind("<F11>", lambda e: self.toggle_full())
-        self.bind("<Escape>", lambda e: (self.toggle_full(False), self.cancel_mode()))
+        self.bind("<Escape>", lambda e: self.cancel_mode() if self.trk_mode else self.toggle_full(False))
         for k, f in (("<plus>", 1.25), ("<KP_Add>", 1.25), ("<minus>", 0.8), ("<KP_Subtract>", 0.8)):
             self.canvas.bind(k, lambda e, f=f: self.zoom_by(f))
         self.canvas.bind("<Key-0>", lambda e: self.zoom_fit())
         self.show_panel(self.panel_open)
 
     # ---------- settings panel and preview view ----------
-    def show_panel(self, show):
-        self.panel_open = show
+    def show_panel(self, show, keep=False):
+        """keep=True hides or shows the panel without changing the admin's own choice."""
+        if not keep:
+            self.panel_open = show
         panes = self.body.panes()
         if show and str(self.left) not in map(str, panes):
             self.body.insert(0, self.left, weight=0)
@@ -391,10 +402,6 @@ class App(tk.Tk):
 
     def toggle_panel(self):
         self.show_panel(not self.panel_open)
-
-    def toggle_full(self, on=None):
-        on = not self.attributes("-fullscreen") if on is None else on
-        self.attributes("-fullscreen", on)
 
     def preview_text(self, text=None):
         if text is not None:
@@ -432,8 +439,10 @@ class App(tk.Tk):
             pt = self.canvas_to_picture(e.x, e.y)
             mode, self.trk_mode = self.trk_mode, None
             self.trk_hint.pack_forget(); self.canvas.config(cursor="fleur")
+            if not pt:
+                self.set_status("That point is outside the picture")
             if pt:
-                self.trk_do(lambda t: t.add(pt[0], pt[1], self.ask_name(), who="radar PC") if mode == "add"
+                self.trk_do(lambda t: self.trk_new(t, pt) if mode == "add"
                             else t.move(mode, pt[0], pt[1], who="radar PC"))
 
     # ---------- manual tracks (the radar PC operator) ----------
@@ -449,6 +458,9 @@ class App(tk.Tk):
         except ValueError as e:
             messagebox.showerror(APP, str(e))
         self._trk_ver = -1
+
+    def trk_new(self, tracker, pt):
+        return tracker.add(pt[0], pt[1], self.ask_name(), who="radar PC", operator=rops.public(self.operators.duty))
 
     def ask_name(self, current=""):
         return simpledialog.askstring(APP, "Track name (optional):", initialvalue=current, parent=self) or ""
@@ -481,7 +493,7 @@ class App(tk.Tk):
             m.add_command(label="Drop track", command=lambda: self.trk_drop(t["id"]))
         elif pt:
             m.add_command(label="New track here…", command=lambda: self.trk_do(
-                lambda k: k.add(pt[0], pt[1], self.ask_name(), who="radar PC")))
+                lambda k: self.trk_new(k, pt)))
             for a in self.g.track_list():
                 if a["state"] != "tracking":
                     m.add_command(label=f"Move {a['id']} {a['name']} here",
@@ -514,7 +526,9 @@ class App(tk.Tk):
         if tid:
             self.trk_mode = tid
             self.trk_hint.config(text=f"Click where {tid} is now (Esc cancels)")
-            self.trk_hint.pack(side="top", fill="x", before=self.canvas); self.canvas.config(cursor="crosshair")
+            if not self.full:
+                self.trk_hint.pack(side="top", fill="x", before=self.canvas)
+            self.canvas.config(cursor="crosshair")
 
     def trk_confirm(self):
         tid = self.trk_selected()
@@ -537,7 +551,7 @@ class App(tk.Tk):
         if getattr(self, "_trk_ver", None) != trk.version or time.time() - getattr(self, "_trk_t", 0) > 2:
             self._trk_ver, self._trk_t = trk.version, time.time()
             tracks = self.g.track_list()
-            _, alarms = trk.snapshot()
+            alarms = self.open_alarms(trk.snapshot()[1])
             f = lambda v, d=1: "-" if v is None else f"{v:.{d}f}"
             sel = self.tv_trk.selection()
             self.tv_trk.delete(*self.tv_trk.get_children())
@@ -548,7 +562,7 @@ class App(tk.Tk):
                     f(t["tcpa"]), t["state"], t["note"]))
             if sel and self.tv_trk.exists(sel[0]):
                 self.tv_trk.selection_set(sel[0])
-            if tracks and not self.trk_frame.winfo_ismapped():
+            if tracks and not self.full and not self.trk_frame.winfo_ismapped():
                 self.trk_frame.pack(side="bottom", fill="x", pady=(2, 0), before=self.canvas)
             elif not tracks:
                 self.trk_frame.pack_forget()
@@ -559,7 +573,7 @@ class App(tk.Tk):
                 ring = any(a["active"] and not a["acked"] for a in alarms)
                 for w in (self.alarm_bar, self.alarm_txt):
                     w.config(bg="#8a1010" if ring else "#7a5a10")
-                if not self.alarm_bar.winfo_ismapped():
+                if not self.full and not self.alarm_bar.winfo_ismapped():
                     self.alarm_bar.pack(side="top", fill="x", before=self.canvas)
             else:
                 self.alarm_bar.pack_forget()
@@ -710,7 +724,7 @@ class App(tk.Tk):
         self.lbl_users = ttk.Label(t, text="", foreground="#a33", wraplength=320, justify="left")
         self.lbl_users.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         self.note(t, r, "viewer: watch, playback, export · operator: + tracks, alarms, remote control · "
-                        "admin: + web settings. This window can always do everything."); r += 1
+                        "admin: + web settings, and all settings in this window."); r += 1
         self.check(t, r, "Use HTTPS (encrypted; press Apply)", "https_on", cfg); r += 1
         cf = ttk.Frame(t); cf.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         ttk.Button(cf, text="New certificate", command=self.cert_new).pack(side="left")
@@ -720,6 +734,10 @@ class App(tk.Tk):
         ttk.Label(t, text="Remote viewers open:", foreground="#555").grid(row=r, column=0, columnspan=2, sticky="w", pady=(10, 0)); r += 1
         self.txt_urls = tk.Text(t, height=7, width=46, relief="flat", bg=self.cget("bg"))
         self.txt_urls.grid(row=r, column=0, columnspan=2, sticky="w"); r += 1
+        self.check(t, r, "Basic screen for ordinary users (settings need the admin login)", "basic_on", cfg); r += 1
+        self.lbl_basic = ttk.Label(t, text="", foreground="#555", wraplength=320, justify="left")
+        self.lbl_basic.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        self.v["basic_on"].trace_add("write", lambda *_: self.basic_changed())
         for k in ("host", "port", "https_on"):
             self.v[k].trace_add("write", lambda *_: self.show_urls())
         self.v["auth"].trace_add("write", lambda *_: self.show_users())
@@ -763,6 +781,12 @@ class App(tk.Tk):
         d.grab_set(); self.wait_window(d)
         return out or None
 
+    def basic_changed(self):
+        if hasattr(self, "mode"):
+            self.show_mode_note()
+            if not self.full:
+                self.show_bars()
+
     def user_selected(self):
         sel = self.tv_users.selection()
         if not sel:
@@ -773,7 +797,7 @@ class App(tk.Tk):
         if self.g and self.v["auth"].get():
             self.g.a.users = list(self.lists["users"])       # takes effect at once, no restart
         self.save_cfg(quiet=True)
-        self.show_users(); self.set_status(msg)
+        self.show_users(); self.basic_changed(); self.set_status(msg)
 
     def user_add(self):
         if len(self.lists["users"]) >= racc.MAX_USERS:
@@ -905,11 +929,12 @@ class App(tk.Tk):
     # ---------- program files check and updates ----------
     def check_program(self, first=False):
         res = rrelease.check_now()
+        self.prog_checked = True
         self.after(0, self.show_program, res, first)
 
     def show_program(self, res, first=False):
         st = res["state"]
-        col = {"ok": "#1a7f37", "source": "#555"}.get(st, "#c62828")
+        col = {"ok": "#1a7f37", "source": "#555", "single": "#555"}.get(st, "#c62828")
         self.lbl_prog.config(text=rrelease.describe(res), foreground=col)
         if st == "modified":
             print("[!]", rrelease.describe(res), flush=True)
@@ -935,6 +960,9 @@ class App(tk.Tk):
         if not rrelease.frozen():
             messagebox.showinfo(APP, "This copy runs from the Python source. Updates are for the installed "
                                      "program (RadarLink.exe)."); return False
+        if rrelease.single_file():
+            messagebox.showinfo(APP, "This is the single-file copy. To update it, close RadarLink and replace the "
+                                     "exe file with the new one. Settings and recordings stay."); return False
         if self.prog_busy:
             return False
         return True
@@ -1045,9 +1073,16 @@ class App(tk.Tk):
         self.check(t, r, "Record continuously at this site", "rec_on", cfg); r += 1
         ttk.Label(t, text="One picture every").grid(row=r, column=0, sticky="w")
         f = ttk.Frame(t); f.grid(row=r, column=1, columnspan=2, sticky="w"); r += 1
-        ttk.Combobox(f, width=4, textvariable=self.var("rec_interval", cfg), state="readonly",
-                     values=[str(i) for i in rrec.INTERVALS]).pack(side="left")
-        ttk.Label(f, text="seconds").pack(side="left", padx=4)
+        iv, names = self.var("rec_interval", cfg), {rrec.interval_text(i): i for i in rrec.INTERVALS}
+        cb = ttk.Combobox(f, width=11, state="readonly", values=list(names)); cb.pack(side="left")
+
+        def show(*_):                                         # also when it is changed on the web page
+            try:
+                cb.set(rrec.interval_text(int(iv.get())))
+            except (ValueError, tk.TclError):
+                pass
+        cb.bind("<<ComboboxSelected>>", lambda _: iv.set(names[cb.get()]))
+        iv.trace_add("write", show); show()
         ttk.Label(t, text="Keep up to").grid(row=r, column=0, sticky="w")
         f = ttk.Frame(t); f.grid(row=r, column=1, columnspan=2, sticky="w"); r += 1
         ttk.Entry(f, width=6, textvariable=self.var("rec_max_gb", cfg)).pack(side="left")
@@ -1319,7 +1354,7 @@ class App(tk.Tk):
         ttk.Label(t, text=about.COPYRIGHT, foreground="#555").pack(anchor="w", pady=(6, 0))
         bf = ttk.Frame(t); bf.pack(fill="x", pady=4)
         ttk.Button(bf, text="Web help page", command=lambda: self.open_browser("/about")).pack(side="left")
-        ttk.Button(bf, text="Show splash", command=lambda: Splash(self, 6)).pack(side="left", padx=4)
+        ttk.Button(bf, text="Show splash", command=lambda: rsplash.Splash(self, HERE, seconds=6)).pack(side="left", padx=4)
         txt = tk.Text(t, wrap="word", height=18, width=44, font=("Segoe UI", 9), relief="flat", bg=self.cget("bg"))
         sc = ttk.Scrollbar(t, command=txt.yview); txt.config(yscrollcommand=sc.set)
         sc.pack(side="right", fill="y"); txt.pack(fill="both", expand=True)
@@ -1468,8 +1503,11 @@ class App(tk.Tk):
             self.seen_version = 0
         except (OSError, ValueError) as e:
             self.g = None
+            if not self.splash.closed:
+                self.splash.close()                           # it stays on top and would cover the message
             messagebox.showerror(APP, f"Cannot start server on port {cfg['port']}:\n{e}")
             return
+        self.operators.log("stream started", f"device {cfg['device']}, port {cfg['port']}")
         self.remote_var.set(False)
         self.btn_start.config(state="disabled"); self.btn_stop.config(state="normal")
         self.set_status(f"Streaming on port {cfg['port']}")
@@ -1479,12 +1517,15 @@ class App(tk.Tk):
             return
         g, srv = self.g, self.srv
         self.g = self.srv = None
+        self.operators.log("stream stopped")
+        if self.trk_mode:
+            self.cancel_mode()
         self.remote_var.set(False)
         threading.Thread(target=rs.stop_server, args=(g, srv), daemon=True).start()
         self.btn_start.config(state="normal"); self.btn_stop.config(state="disabled")
         self.preview_img = None
         self.view = None
-        self.preview_text("Not streaming\n\nPress ▶ Start streaming")
+        self.preview_text("Not streaming\n\nPress ▶ Start")
         self.set_status("Stopped")
 
     def apply(self):
@@ -1519,7 +1560,7 @@ class App(tk.Tk):
         if not g or g.frame is None:
             messagebox.showinfo(APP, "No picture yet - start streaming first."); return
         frame, t = g.frame, g.last_frame_time
-        data = rrec.credited_jpeg(frame, rs.local_time(t, g.a))
+        data = rrec.credited_jpeg(frame, rs.local_time(t, g.a), operator=rops.strip_text(self.operators.duty))
         fn = filedialog.asksaveasfilename(defaultextension=".jpg",
                                           initialfile=rrec.local_dt(t, g.a.tz_offset_h).strftime("radar_%Y%m%d_%H%M%S.jpg"),
                                           filetypes=[("JPEG", "*.jpg")])
@@ -1767,6 +1808,7 @@ class App(tk.Tk):
         self.show_png()
         self.show_rec()
         self.show_tracks()
+        ok = False
         if time.time() - getattr(self, "_oe_t", 0) > 3:
             self._oe_t = time.time(); self.show_relay(); self.show_offer()
             if g:
@@ -1783,7 +1825,7 @@ class App(tk.Tk):
             self.lbl_stats.config(text=f"Input {w}x{h} → sent {ow}x{oh} | {g.fps:.1f} fps | frame {kb:.0f} KB "
                                        f"(≈{mbps:.2f} Mbit/s per viewer) | viewers {self.stats['clients']} "
                                        f"| age {age:.1f}s")
-            if self.show_preview.get() and g.frame is not None:
+            if (self.full or self.show_preview.get()) and g.frame is not None:
                 frame = g.frame
                 hub = self.stats.get("hub")
                 if self.preview_overlay.get() and hub and not g.a.burn_overlay and g.out_size[0]:
@@ -1794,13 +1836,22 @@ class App(tk.Tk):
                     tl = g.track_list()
                     if tl:
                         frame = rtrk.draw_tracks(frame.copy(), tl)
-                self.draw(frame)
+                self.draw(frame, self.fs_compose(ok) if self.full else None)
+            elif self.full:
+                self.fs_compose(ok)
+            if g.frame is None:                               # started, but no picture yet
+                n = self.device_name()
+                self.preview_text((n if "not found" in n else f"Waiting for a picture from {n}") + "\n\n"
+                                  "Check the cable, or choose another capture device")
         else:
+            if self.full:
+                self.fs_compose(False)
             self.lbl_state.config(text="  STOPPED  ", bg="#777")
             self.lbl_stats.config(text="")
+        self.tick_basic(ok)
         self.after(200, self.tick)
 
-    def draw(self, frame):
+    def draw(self, frame, areas=None):
         """Show the visible part of the picture at the current zoom (only this preview is affected)."""
         cw = max(self.canvas.winfo_width(), 100); ch = max(self.canvas.winfo_height(), 100)
         fh, fw = frame.shape[:2]
@@ -1818,12 +1869,13 @@ class App(tk.Tk):
         part = frame[y0:y1, x0:x1]
         dw, dh = max(1, round((x1 - x0) * s)), max(1, round((y1 - y0) * s))
         img = cv2.resize(part, (dw, dh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_NEAREST)
-        ok, png = cv2.imencode(".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 0])
-        if ok:
-            self.preview_img = tk.PhotoImage(data=base64.b64encode(png.tobytes()))
-            self.canvas.itemconfigure(self.cv_img, image=self.preview_img)
-            self.canvas.coords(self.cv_img, round(cw / 2 + (x0 - cx) * s), round(ch / 2 + (y0 - cy) * s))
-            self.canvas.itemconfigure(self.cv_txt, text="")
+        left, top = round(cw / 2 + (x0 - cx) * s), round(ch / 2 + (y0 - cy) * s)
+        if areas is not None:                                 # full screen: darker boxes behind the data
+            self.fs_darken(img, [(a - left, b - top, c - left, d - top, col) for a, b, c, d, col in areas])
+        self.preview_img = rsplash.tk_image(self, img)
+        self.canvas.itemconfigure(self.cv_img, image=self.preview_img)
+        self.canvas.coords(self.cv_img, left, top)
+        self.canvas.itemconfigure(self.cv_txt, text="")
         self.lbl_zoom.config(text=f"{self.zoom * 100:.0f}%")
 
     def on_close(self):
@@ -1834,6 +1886,7 @@ class App(tk.Tk):
         except (ValueError, OSError):
             pass
         if self.g:
+            self.operators.log("stream stopped", "RadarLink closed")
             rs.stop_server(self.g, self.srv)
         self.destroy()
 
@@ -1841,7 +1894,7 @@ class App(tk.Tk):
 def uninstall_dialog():
     root = tk.Tk(); root.withdraw()
     folder = rrelease.program_dir()
-    if not rrelease.frozen():
+    if not rrelease.frozen() or rrelease.single_file():
         messagebox.showinfo(APP, "Uninstall applies to the installed program."); return
     if not messagebox.askyesno(APP, f"Remove RadarLink from this PC?\n\n{folder}\n\nSettings, users, "
                                     "recordings and certificates in that folder are kept; delete them yourself "

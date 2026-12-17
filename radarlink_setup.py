@@ -62,6 +62,10 @@ def gui(pkg, man):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     app = tk.Tk(); app.title(f"RadarLink {man['version']} setup"); app.geometry("560x470"); app.resizable(False, False)
+    try:
+        app.iconbitmap(bundled("radarlink.ico"))
+    except tk.TclError:
+        pass                                                      # only the picture is missing
     hdr = tk.Frame(app, bg="#0b1f12"); hdr.pack(fill="x")
     tk.Label(hdr, text="RadarLink", font=("Segoe UI", 20, "bold"), fg="#7CFC9A", bg="#0b1f12").pack(pady=(12, 0))
     tk.Label(hdr, text=f"Radar Capture & Remote Monitoring  ·  version {man['version']}", fg="#cfe", bg="#0b1f12"

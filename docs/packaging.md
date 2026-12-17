@@ -3,13 +3,18 @@
 RadarLink by LCDR (L) WKMND Bandara
 
 ## What a release contains
-`python build_release.py` (or `build_portable.bat`) makes three files in `release\`:
+`python build_release.py` (or `build_portable.bat`) makes four files in `release\`:
 
 | File | Use |
 |---|---|
 | `RadarLink-Setup-<version>.exe` | Installer for a new PC. Run it again later to repair or update by hand. |
 | `RadarLink-<version>-update.rlu` | Signed update package: **Install update from file…** at a site, or offered to every site by the ops room relay. |
+| `RadarLink-Offline-<version>.exe` | One file that runs directly, with nothing to install and no internet. Put it in a folder of its own: settings, users and recordings are saved beside it. |
 | `RadarLink-<version>-portable.zip` | Copy-and-run folder (also signed), for a PC where nothing can be installed. |
+
+The single-file exe unpacks itself to a temporary folder at each start, so it starts a few seconds slower. It has no
+program files check (`program` state `single`) and is updated by replacing the file. For a PC that runs RadarLink day
+and night, the installer is the better choice; it also needs no internet.
 
 One program does everything. `RadarLink.exe` opens the site window. `RadarLink.exe --relay` opens the
 ops room relay, and the installer adds a Start menu shortcut for it.
@@ -24,6 +29,14 @@ The build needs `pip install pyinstaller` and the **release signing key**, which
 
 Windows itself does not know the designer yet (the program is not code-signed). The first time it runs,
 SmartScreen says *unknown publisher*: press **More info → Run anyway**.
+
+## Icons and opening screen
+- `assets\icon.png` (RadarLink) and `assets\icon_relay.png` (RadarLink Relay) are the program icons. Replace
+  the picture and build again; the build makes every Windows size from it.
+- The opening screen can be changed at any site without a build: put `animation.mp4`, `animation.gif`,
+  `background.png` or `background.jpg` (960 x 540) in the `splash` folder beside the program. To ship a design
+  with every install, put the same file in `assets\splash` before the build.
+- An unreadable file is ignored and the built-in radar sweep is shown.
 
 ## Installing at a site
 1. Run `RadarLink-Setup-<version>.exe` and accept the licence.
@@ -54,7 +67,7 @@ Every build lists each program file with its SHA-256 checksum in `manifest.json`
 The result is shown:
 - in the window, under **System → Program and updates**, with a warning when anything differs,
 - to web viewers in `/api/site` → `program`,
-- to OceanEye in `/oe/v1/health` → `program` (`ok`, `modified`, `unsigned` or `source`).
+- to OceanEye in `/oe/v1/health` → `program` (`ok`, `modified`, `unsigned`, `single` or `source`).
 
 A modified copy keeps running, so radar monitoring does not stop, but it is clearly flagged. To fix it,
 run the installer again; it puts back the signed files and removes any added ones.

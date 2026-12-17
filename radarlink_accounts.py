@@ -8,7 +8,8 @@ Roles (each includes the ones before it):
   operator  + manual tracks and alarms, remote control (which also needs the control password
               and the ALLOW switch on the radar PC)
   admin     + changing settings from the web settings page
-The person at the radar PC (the RadarLink window) can always do everything.
+The RadarLink window uses the same list: ordinary users get the basic screen without a password, and
+the settings need an admin login (once an admin with an own password exists).
 
 Passwords are stored only as salted PBKDF2-SHA256 hashes. Logins use HTTP Basic (use HTTPS so the
 password is encrypted on the network). After 10 wrong passwords from one address within 5 minutes,

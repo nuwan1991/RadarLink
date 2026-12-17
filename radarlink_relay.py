@@ -651,6 +651,8 @@ def run_gui(relay):
     from tkinter import ttk, messagebox, simpledialog, filedialog
     import webbrowser
     app = tk.Tk(); app.title("RadarLink Relay"); app.geometry("820x430")
+    import radarlink_splash as rsplash
+    rsplash.set_icon(app, "icon_relay.png", app_id="RadarLink.Relay")
     top = ttk.Frame(app, padding=8); top.pack(fill="x")
     ttk.Label(top, text="RadarLink Relay - ops room", font=("Segoe UI", 12, "bold")).pack(side="left")
     ttk.Label(top, text=about.CREDIT, foreground="#1a7f37").pack(side="right")

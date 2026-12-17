@@ -13,6 +13,7 @@
 See docs/oceaneye_api.md.
 """
 import datetime, hashlib, hmac, secrets, shutil, time, uuid
+import radarlink_operators as rops
 import radarlink_release as rrelease
 
 API_NAME = "radarlink-oceaneye"
@@ -124,6 +125,7 @@ def health(a, g, hub, stats, rec):
     trk = g.tracker
     alarms = trk.snapshot()[1] if trk else []
     return {"time_utc": utc_iso(now), "uptime_s": round(now - stats.get("started", now)),
+            "operator": rops.duty_of(a),
             "ok": signal and (not ser.get("enabled") or ser.get("connected", False)),
             "signal": {"ok": signal, "fps": round(g.fps, 2), "frame_age_s": round(now - t, 2) if t else None,
                        "frame_utc": utc_iso(t) if t else None, "width": g.out_size[0], "height": g.out_size[1],
@@ -138,15 +140,22 @@ def health(a, g, hub, stats, rec):
                        "alarms_active": sum(1 for x in alarms if x["active"])}}
 
 
-def targets(hub):
+def targets(a, g, hub):
+    """Radar data in one piece: operator, location, range, age of the picture and the radar's targets."""
     t, own = hub.state.snapshot_targets() if hub else ([], {})
-    return {"time_utc": utc_iso(time.time()), "own": own, "targets": t}
+    now, ft = time.time(), g.last_frame_time
+    geom = g.geometry() if g.out_size[0] else {}
+    return {"time_utc": utc_iso(now), "operator": rops.duty_of(a),
+            "site": {"name": a.site_name, "lat": a.site_lat, "lon": a.site_lon},
+            "range_nm": geom.get("range_nm", a.range_nm), "range_source": geom.get("range_source", "manual"),
+            "frame_age_s": round(now - ft, 2) if ft else None, "own": own, "targets": t}
 
 
 def tracks(a, g, hub):
     own = hub.state.snapshot_targets()[1] if hub else {}
     tl, alarms = g.tracker.snapshot(None, own, (a.site_lat, a.site_lon)) if g.tracker else ([], [])
-    out = {"time_utc": utc_iso(time.time()), "tracks": tl, "alarms_enabled": bool(a.alarms_to_oceaneye)}
+    out = {"time_utc": utc_iso(time.time()), "operator": rops.duty_of(a), "tracks": tl,
+           "alarms_enabled": bool(a.alarms_to_oceaneye)}
     if a.alarms_to_oceaneye:
         out["alarms"] = alarms
     return out
