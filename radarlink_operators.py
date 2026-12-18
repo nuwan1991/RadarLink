@@ -87,6 +87,9 @@ class OperatorBook:
             try:
                 op = validate(d.get("number"), d.get("rank"), d.get("name"))
                 op["last"] = float(d.get("last") or 0)
+                pin = d.get("pin")
+                if isinstance(pin, dict) and len(str(pin.get("hash", ""))) == 64 and len(str(pin.get("salt", ""))) == 32:
+                    op["pin"] = {"salt": str(pin["salt"]), "hash": str(pin["hash"])}
             except (ValueError, TypeError, AttributeError):
                 continue
             if not self._find(op["number"]):
@@ -101,6 +104,55 @@ class OperatorBook:
     def _find(self, number):
         key = str(number or "").strip().lower()
         return next((o for o in self.items if o["number"].lower() == key), None)
+
+    # ---- PIN (optional, switched on by the admin)
+    def get(self, number):
+        with self.lock:
+            o = self._find(number)
+            return dict(o) if o else None
+
+    def has_pin(self, number):
+        with self.lock:
+            o = self._find(number)
+            return bool(o and o.get("pin"))
+
+    def set_pin(self, number, pin):
+        import radarlink_security as rsec
+        rec = rsec.make_pin(pin)
+        with self.lock:
+            o = self._find(number)
+            if not o:
+                raise ValueError("That operator is no longer in the list")
+            o["pin"] = rec
+            self._save()
+        self.log("operator PIN set", "", o)
+
+    def clear_pin(self, number):
+        with self.lock:
+            o = self._find(number)
+            if o and o.pop("pin", None):
+                self._save()
+        if o:
+            self.log("operator PIN cleared", "by the admin", o)
+
+    def check_pin(self, number, pin):
+        """True or False; ValueError while too many wrong PINs make it wait."""
+        import radarlink_security as rsec
+        now = time.time()
+        with self.lock:
+            o = self._find(number)
+            if not o:
+                return False
+            tries = [t for t in getattr(self, "_pin_fails", {}).get(o["number"], []) if now - t < rsec.PIN_WAIT_S]
+            if len(tries) >= rsec.PIN_TRIES:
+                raise ValueError(f"Too many wrong PINs. Wait {rsec.PIN_WAIT_S - int(now - tries[0])} seconds.")
+            ok = rsec.pin_ok(o.get("pin"), pin)
+            if not hasattr(self, "_pin_fails"):
+                self._pin_fails = {}
+            self._pin_fails[o["number"]] = [] if ok else tries + [now]
+        if not ok:
+            self.log("operator PIN wrong", "", o)
+        return ok
 
     # ---- list
     def all(self):

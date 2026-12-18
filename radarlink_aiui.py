@@ -23,7 +23,7 @@ class AIUI:
         return self.g.a.ai_dir if self.g else rai.ai_folder(HERE)
 
     def build_ai(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="AI")
+        t = self.settings_tab(nb, "AI")
         r = 0
         self.check(t, r, "Show AI suggestions", "ai_on", cfg); r += 1
         ttk.Label(t, text="When at least").grid(row=r, column=0, sticky="w")
@@ -85,6 +85,7 @@ class AIUI:
         self.save_cfg(quiet=True)
         if self.tracker:
             self.tracker.note("radar PC", f"AI {m['name']} {m['version']} approved")
+        self.sec("AI approved", f"{m['name']} {m['version']}, {what}")
         self.set_status(f"AI {m['name']} {m['version']} approved")
 
     def ai_open(self):
@@ -195,13 +196,13 @@ class AIUI:
                 raise ValueError("Approve the AI first (its files are new or changed).")
         except (ValueError, OSError, rai.AIError) as e:
             messagebox.showerror(APP, str(e)); return
-        rec, sure = self.ai_rec_dir(), int(self.v["ai_min_sure"].get() or 50)
+        rec, sure, keys = self.ai_rec_dir(), int(self.v["ai_min_sure"].get() or 50), self.rec_keys_now()
 
         def work(progress):
-            n = len(rai.recorded(rec, t0, t1))
+            n = len(rai.recorded(rec, t0, t1, keys))
             if not n:
                 raise ValueError("No recorded pictures in that time")
-            rep, csv_text = rai.test_on_recordings(folder, rec, t0, t1, sure, max(1, n // 2000), progress)
+            rep, csv_text = rai.test_on_recordings(folder, rec, t0, t1, sure, max(1, n // 2000), progress, keys=keys)
 
             def show():
                 self.lbl_ai_job.config(text=f"Test: {rep['pictures']} pictures done")
@@ -229,10 +230,10 @@ class AIUI:
             return
         if os.listdir(out) and not messagebox.askyesno(APP, "That folder is not empty. Add the training data to it?"):
             return
-        rec = self.ai_rec_dir()
+        rec, keys = self.ai_rec_dir(), self.rec_keys_now()
 
         def work(progress):
-            n = rai.export_training(rec, t0, t1, out, progress=progress)
+            n = rai.export_training(rec, t0, t1, out, progress=progress, keys=keys)
             if not n:
                 raise ValueError("No recorded pictures with tracks in that time")
 

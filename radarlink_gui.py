@@ -28,6 +28,8 @@ import radarlink_splash as rsplash
 import radarlink_marks as rmk
 import radarlink_marksui as rmarksui
 import radarlink_aiui as raiui
+import radarlink_secui as rsecui
+import radarlink_security as rsec
 import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 
@@ -41,7 +43,7 @@ DEFAULTS = {
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0, "png_on": False, "png_colours": 16,
     "area_mode": "full", "crop_x": 0, "crop_y": 0, "crop_w": 1024, "crop_h": 1024,
     "circle_cx": 640, "circle_cy": 512, "circle_r": 500, "box_threshold": 3.0,
-    "host": "0.0.0.0", "port": 8080, "auth": True, "https_on": False,
+    "host": "0.0.0.0", "port": 8080, "auth": True, "https_on": True,          # HTTPS on for new installations
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": os.path.join(HERE, "recordings"),
     "autostart": False, "verbose": False, "basic_on": True,
@@ -51,6 +53,7 @@ DEFAULTS = {
     "burn_overlay": False, "burn_boxes": False,
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
     "alarms_to_oceaneye": False, "oe_on": True, "ai_on": False, "ai_min_sure": 50,
+    "login_idle_min": 30, "login_max_h": 12, "op_pin": False, "rec_encrypt": False,
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "control_on": False, "control_port": "", "control_baud": 9600, "control_bytesize": 8,
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
@@ -126,7 +129,7 @@ def alarm_beep():
         pass
 
 
-class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
+class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk):
     def __init__(self):
         super().__init__()
         gc.disable()                                          # done in tick(), see clean_up()
@@ -156,9 +159,12 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
             except ValueError:
                 cfg["users"] = []
         self.lists = {k: list(cfg.get(k) or []) for k in LISTS}
+        self.lost_keys = getattr(self, "lost_keys", [])
         self.panel_open = bool(cfg.get("panel_open", True))
         self.site_id = cfg.get("site_id") or roe.new_site_id()      # fixed identity of this site for OceanEye
         self.ai_appr = cfg.get("ai_approved") if isinstance(cfg.get("ai_approved"), dict) else {}   # set only here, by an admin
+        self.rec_keys = rsec.keys_from_text(cfg.get("rec_key"))       # recording keys, the present one first
+        self.seclog = rsec.SecurityLog.at(os.path.join(HERE, "security_log.csv"))
         self.zoom, self.view_c, self.view = 1.0, None, None   # preview zoom (1 = whole picture), centre, mapping
         self.loading["settings"] = True
         self.splash.pump()
@@ -198,6 +204,10 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     def splash_closed(self):
         self.deiconify(); self.lift()
+        if self.lost_keys:
+            self.after(800, lambda: messagebox.showwarning(APP, "These settings were protected on another PC and must be "
+                       "entered again (an admin, in the settings):\n\n" + "\n".join("- " + rsecui.SECRET_NAMES[k] for k in self.lost_keys)
+                       + ("\n\nFor encrypted recordings: Recording tab, Enter a recovery key." if "rec_key" in self.lost_keys else "")))
         self.after(100, self.focus_force)
 
     # ---------- config ----------
@@ -209,6 +219,11 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
             return {}
         if "area_mode" not in cfg:                       # settings from older versions
             cfg["area_mode"] = "box" if cfg.get("crop_on") else "full"
+        cfg.setdefault("https_on", False)                # older sites keep their setting (new ones start with HTTPS)
+        lost = rsec.unprotect_cfg(cfg)                     # keys are protected by Windows for this PC
+        if "rec_key" in lost:
+            cfg["rec_encrypt"] = False                     # no key here: nothing can be encrypted until one is entered
+        self.lost_keys = sorted(set(getattr(self, "lost_keys", [])) | set(lost))   # until entered again
         return cfg
 
     def collect(self):
@@ -238,6 +253,8 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         cfg["panel_open"] = self.panel_open
         cfg["site_id"] = self.site_id
         cfg["ai_approved"] = dict(self.ai_appr)
+        cfg["rec_key"] = rsec.keys_to_text(self.rec_keys)
+        cfg["rec_encrypt"] = bool(self.var_enc.get()) if hasattr(self, "var_enc") else bool(cfg.get("rec_encrypt"))
         return cfg
 
     def save_cfg(self, quiet=False):
@@ -252,7 +269,11 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     def write_cfg(self, cfg):
         full = self.load_cfg()                 # keep anything this window does not show
+        old = dict(full)
         full.update(cfg)
+        if hasattr(self, "seclog"):
+            self.sec_saved(old, full)
+        full = rsec.protect_cfg(full)
         full["crop_on"] = cfg["area_mode"] == "box"
         full.pop("user", None); full.pop("password", None)      # v1 plain password - now only hashes are kept
         tmp = CONFIG + ".tmp"
@@ -273,6 +294,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         a.oe_keys = list(c["oe_keys"])
         a.site_id = self.site_id
         a.ai_approved = dict(self.ai_appr)
+        a.rec_keys = list(self.rec_keys)
         a.config_path = CONFIG
         a.users = list(c["users"]) if c["auth"] else []
         a.user = None
@@ -280,6 +302,37 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         return a
 
     # ---------- UI helpers ----------
+    def settings_tab(self, nb, text):
+        """A settings tab that scrolls when it is taller than the window (small screens)."""
+        outer = ttk.Frame(nb); nb.add(outer, text=text)
+        cv = tk.Canvas(outer, highlightthickness=0, bd=0, bg=ttk.Style(self).lookup("TFrame", "background") or self.cget("bg"))
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        inner = ttk.Frame(cv, padding=8)
+        cv.create_window(0, 0, window=inner, anchor="nw")
+
+        def fit(_=None):
+            w, h = inner.winfo_reqwidth(), inner.winfo_reqheight()
+            cv.configure(scrollregion=(0, 0, w, h), width=w)
+            need = h > cv.winfo_height() > 1
+            if need and not sb.winfo_ismapped():
+                sb.pack(side="right", fill="y", before=cv)
+            elif not need and sb.winfo_ismapped():
+                sb.pack_forget(); cv.yview_moveto(0)
+        inner.bind("<Configure>", fit); cv.bind("<Configure>", fit)
+        outer.bind("<Enter>", lambda e: setattr(self, "_wheel_tab", (cv, sb)))
+        outer.bind("<Leave>", lambda e: setattr(self, "_wheel_tab", None))
+        if not getattr(self, "_wheel_bound", False):
+            self._wheel_bound = True
+
+            def wheel(e):
+                ws = getattr(self, "_wheel_tab", None)
+                if ws and ws[1].winfo_ismapped() and str(e.widget).startswith(str(ws[0])):
+                    ws[0].yview_scroll(-1 if e.delta > 0 else 1, "units")
+            self.bind_all("<MouseWheel>", wheel, add="+")
+        return inner
+
     def var(self, key, cfg, kind=tk.StringVar):
         v = kind(value=cfg[key]); self.v[key] = v; return v
 
@@ -751,7 +804,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Capture tab
     def build_capture(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="Capture")
+        t = self.settings_tab(nb, "Capture")
         r = 0
         ttk.Label(t, text="Capture device").grid(row=r, column=0, sticky="w")
         self.cb_dev = ttk.Combobox(t, width=8, textvariable=self.var("device", cfg),
@@ -797,7 +850,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Stream tab
     def build_stream(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="Stream")
+        t = self.settings_tab(nb, "Stream")
         r = 0
         self.scale_row(t, r, "Frame rate (fps)", "fps", cfg, 0.2, 25, 0.2); r += 1
         self.scale_row(t, r, "JPEG quality", "quality", cfg, 10, 100, 1); r += 1
@@ -852,7 +905,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Network tab
     def build_network(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="Network")
+        t = self.settings_tab(nb, "Network")
         r = 0
         ttk.Label(t, text="Listen address").grid(row=r, column=0, sticky="w")
         ttk.Combobox(t, width=16, textvariable=self.var("host", cfg),
@@ -873,6 +926,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         self.lbl_users.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         self.note(t, r, "viewer: watch, playback, export · operator: + tracks, alarms, remote control · "
                         "admin: + web settings, and all settings in this window."); r += 1
+        r = self.build_security(t, r, cfg)
         self.check(t, r, "Use HTTPS (encrypted; press Apply)", "https_on", cfg); r += 1
         cf = ttk.Frame(t); cf.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         ttk.Button(cf, text="New certificate", command=self.cert_new).pack(side="left")
@@ -888,8 +942,9 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         self.v["basic_on"].trace_add("write", lambda *_: self.basic_changed())
         for k in ("host", "port", "https_on"):
             self.v[k].trace_add("write", lambda *_: self.show_urls())
+        self.v["https_on"].trace_add("write", lambda *_: self.show_sec())
         self.v["auth"].trace_add("write", lambda *_: self.show_users())
-        self.show_urls(); self.show_users(); self.show_cert()
+        self.show_urls(); self.show_users(); self.show_cert(); self.show_sec()
 
     # users and roles (web logins)
     def user_dialog(self, title, name=None, role=None, ask_pw=True):
@@ -942,6 +997,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         return next((u for u in self.lists["users"] if u["name"] == sel[0]), None)
 
     def users_changed(self, msg):
+        self.sec("users changed", msg)
         if self.g and self.v["auth"].get():
             self.g.a.users = list(self.lists["users"])       # takes effect at once, no restart
         self.save_cfg(quiet=True)
@@ -1029,7 +1085,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Archive / system tab
     def build_system(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="System")
+        t = self.settings_tab(nb, "System")
         r = 0
         self.check(t, r, "Start streaming automatically when RadarLink opens", "autostart", cfg); r += 1
         if sys.platform.startswith("win"):
@@ -1216,7 +1272,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Recording tab
     def build_recording(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="Recording")
+        t = self.settings_tab(nb, "Recording")
         r = 0
         self.check(t, r, "Record continuously at this site", "rec_on", cfg); r += 1
         ttk.Label(t, text="One picture every").grid(row=r, column=0, sticky="w")
@@ -1241,6 +1297,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         ttk.Entry(t, width=26, textvariable=self.var("rec_dir", cfg)).grid(row=r, column=1, sticky="w")
         ttk.Button(t, text="…", width=3, command=self.pick_dir).grid(row=r, column=2); r += 1
         self.note(t, r, "A new folder applies after Apply (restart)."); r += 1
+        r = self.build_rec_crypto(t, r, cfg)
         bf = ttk.Frame(t); bf.grid(row=r, column=0, columnspan=3, sticky="w", pady=4); r += 1
         ttk.Button(bf, text="Open playback…", command=lambda: self.open_browser("/playback")).pack(side="left")
         ttk.Button(bf, text="Open folder", command=self.open_archive).pack(side="left", padx=4)
@@ -1271,7 +1328,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- OceanEye tab
     def build_oceaneye(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="OceanEye")
+        t = self.settings_tab(nb, "OceanEye")
         r = 0
         self.check(t, r, "OceanEye interface on (/oe/v1/, access key needed)", "oe_on", cfg); r += 1
         self.check(t, r, "Send track alarms to OceanEye", "alarms_to_oceaneye", cfg); r += 1
@@ -1320,6 +1377,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
             messagebox.showerror(APP, f"At most {roe.MAX_KEYS} keys"); return
         rec, key = roe.new_key(name)
         self.lists["oe_keys"].append(rec)
+        self.sec("OceanEye key made", rec["name"])
         self.keys_changed()
         d = tk.Toplevel(self); d.title(APP); d.transient(self); d.grab_set()
         ttk.Label(d, text=f"Access key '{rec['name']}' - copy it now, it is not shown again:",
@@ -1340,6 +1398,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         k = self.key_selected()
         if k:
             k["enabled"] = not k.get("enabled", True)
+            self.sec("OceanEye key turned " + ("on" if k["enabled"] else "off"), k["name"])
             self.keys_changed()
             self.set_status(f"Key '{k['name']}' turned {'on' if k['enabled'] else 'off'}")
 
@@ -1347,6 +1406,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
         k = self.key_selected()
         if k and messagebox.askyesno(APP, f"Delete key '{k['name']}'? OceanEye using it loses access."):
             self.lists["oe_keys"] = [x for x in self.lists["oe_keys"] if x is not k]
+            self.sec("OceanEye key deleted", k["name"])
             self.keys_changed()
 
     def show_keys(self):
@@ -1371,7 +1431,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Serial (radar NMEA data) tab
     def build_serial(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="Serial")
+        t = self.settings_tab(nb, "Serial")
         r = 0
         self.check(t, r, "Read radar serial data (NMEA)", "serial_on", cfg); r += 1
         ttk.Label(t, text="Serial port").grid(row=r, column=0, sticky="w")
@@ -1393,7 +1453,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Overlay & site tab
     def build_overlay(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="Overlay")
+        t = self.settings_tab(nb, "Overlay")
         r = 0
         ttk.Label(t, text="Target overlay calibration", font=("Segoe UI", 9, "bold")).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         self.row_entry(t, r, "Range (NM)", "range_nm", cfg, 8); r += 1
@@ -1438,7 +1498,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- Remote control tab
     def build_control(self, nb, cfg):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="Control")
+        t = self.settings_tab(nb, "Control")
         r = 0
         self.check(t, r, "Use a control output port (to the radar keyboard)", "control_on", cfg); r += 1
         ttk.Label(t, text="Port").grid(row=r, column=0, sticky="w")
@@ -1499,7 +1559,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
 
     # --- About & help tab
     def build_about(self, nb):
-        t = ttk.Frame(nb, padding=8); nb.add(t, text="About")
+        t = self.settings_tab(nb, "About")
         self.about_photo = photo_image(self, 110)
         head = ttk.Frame(t); head.pack(fill="x")
         tk.Label(head, image=self.about_photo, bd=1, relief="solid").pack(side="left")

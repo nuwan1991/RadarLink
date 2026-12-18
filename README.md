@@ -123,6 +123,21 @@ Changes made on the web settings page are saved to `radarlink_config.json` and a
 Network address, port and login can only be changed in the window on the radar PC.
 **If login is off, anyone who can open the page can change the settings** — the page shows a warning.
 
+### Security
+- **Sign-in page**: web pages open a sign-in page, with **log out** in the top line. A sign-in ends after 30 minutes
+  without use (an open live view counts as use) and after 12 hours at most (Network tab), and when the user's
+  password or role changes. VLC, OceanEye and other programs still send the password with each request.
+- **HTTPS** is on for new installations. Sites that had it off keep it off, with a warning in the window and on every page.
+- **Security log** (`security_log.csv`, Network tab): sign-ins, wrong passwords, lock-outs, log outs, users,
+  settings, keys and AI approvals, with who and from where. Passwords and keys are never written to it.
+- **Keys protected by Windows**: the relay site key, control password and recording keys in `radarlink_config.json`
+  can only be opened on this PC. Settings copied to another PC need these entered again.
+- **Encrypted recordings** (Recording tab, off by default): new pictures and their details are encrypted. A recovery
+  key is shown **once**; write it down. Without it, recordings cannot be opened on another PC.
+  **Enter a recovery key** makes older recordings play again.
+- **Operator PIN** (Network tab, off by default): each operator chooses a PIN the first time and needs it to go on
+  duty. After 5 wrong PINs, wait a minute. An admin can clear a PIN.
+
 Desktop viewer with recording:
 ```bash
 python radarlink_viewer.py http://<IP>:8080/stream --user radar --password changeme --record radar.avi

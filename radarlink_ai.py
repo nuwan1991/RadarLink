@@ -514,8 +514,10 @@ def ai_folder(here):
 
 
 # ---------------------------------------------------------------- recordings: test mode and training data
-def recorded(rec_dir, t0, t1):
-    """Recorded pictures between t0 and t1 -> [(t, picture path, meta)], from the index files of each day."""
+def recorded(rec_dir, t0, t1, keys=None):
+    """Recorded pictures between t0 and t1 -> [(t, picture path, meta)], from the index files of each day.
+    Encrypted recordings are opened with the keys."""
+    import radarlink_record as rrec
     out = []
     try:
         days = sorted(d for d in os.listdir(rec_dir) if len(d) == 10 and os.path.isdir(os.path.join(rec_dir, d)))
@@ -536,32 +538,34 @@ def recorded(rec_dir, t0, t1):
                     except ValueError:
                         continue
                     if t0 <= m.get("t", 0) <= t1:
-                        out.append((m["t"], os.path.join(rec_dir, day, m["f"]), m))
+                        out.append((m["t"], os.path.join(rec_dir, day, m["f"]), rrec.open_meta(m, keys)))
         except OSError:
             continue
     return sorted(out, key=lambda r: r[0])
 
 
-def load_picture(path):
+def load_picture(path, keys=None):
+    import radarlink_security as rsec
     try:
-        data = np.fromfile(path, np.uint8)
+        with open(path, "rb") as f:
+            data = rsec.read_data(f.read(), keys)               # ValueError: encrypted with an unknown key
     except OSError:
         return None
-    return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
 
 
-def test_on_recordings(folder, rec_dir, t0, t1, min_sure=50, every=1, progress=None, stop=None):
+def test_on_recordings(folder, rec_dir, t0, t1, min_sure=50, every=1, progress=None, stop=None, keys=None):
     """Run the AI in `folder` on recorded pictures. Live tracks are not touched.
     -> report dict and CSV text (one line per picture)."""
     m = read_manifest(folder)
     eng = make_engine(m, folder)
     rows, times, found_all, hit, missed, extra = [], [], 0, 0, 0, 0
-    pics = recorded(rec_dir, t0, t1)[::max(1, int(every))]
+    pics = recorded(rec_dir, t0, t1, keys)[::max(1, int(every))]
     try:
         for i, (t, path, meta) in enumerate(pics):
             if stop and stop():
                 break
-            img = load_picture(path)
+            img = load_picture(path, keys)
             if img is None:
                 continue
             tracks = [x for x in meta.get("tracks") or [] if x.get("state") == "tracking"]
@@ -587,7 +591,7 @@ def test_on_recordings(folder, rec_dir, t0, t1, min_sure=50, every=1, progress=N
     return rep, csv_text
 
 
-def export_training(rec_dir, t0, t1, out_dir, every=1, progress=None, stop=None, min_val=70, min_sat=60):
+def export_training(rec_dir, t0, t1, out_dir, every=1, progress=None, stop=None, min_val=70, min_sat=60, keys=None):
     """Recorded pictures with the operators' tracks, as training data in the common YOLO layout:
     images/<name>.png, labels/<name>.txt with "0 cx cy w h" (0..1), plus tracks.csv. Returns the number of pictures.
     Ships nobody marked are missing from it, so it must be checked by a person."""
@@ -595,14 +599,14 @@ def export_training(rec_dir, t0, t1, out_dir, every=1, progress=None, stop=None,
     os.makedirs(os.path.join(out_dir, "images"), exist_ok=True)
     os.makedirs(os.path.join(out_dir, "labels"), exist_ok=True)
     n, lines = 0, ["picture,track,name,type,identity,x,y,w,h"]
-    pics = recorded(rec_dir, t0, t1)[::max(1, int(every))]
+    pics = recorded(rec_dir, t0, t1, keys)[::max(1, int(every))]
     for i, (t, path, meta) in enumerate(pics):
         if stop and stop():
             break
         tracks = [x for x in meta.get("tracks") or [] if x.get("state") == "tracking" and x.get("quality") in ("good", "weak")]
         if not tracks:
             continue
-        img = load_picture(path)
+        img = load_picture(path, keys)
         if img is None:
             continue
         H, W = img.shape[:2]

@@ -44,6 +44,7 @@ import radarlink_overlay as ov
 import radarlink_palette as rpal
 import radarlink_record as rrec
 import radarlink_relay as rrel
+import radarlink_security as rsec
 import radarlink_release as rrelease
 import radarlink_serial as rser
 import radarlink_tls as rtls
@@ -320,6 +321,7 @@ SPEC = {
     "trk_max_kn": (float, 5, 200, "live"), "trk_coast_s": (float, 5, 120, "live"),
     "trk_trail_min": (float, 0, 60, "live"), "ignore_areas": (list, rtrk.validate_areas, None, "live"), "label_fields": (list, rmk.validate_fields, None, "live"),
     "ai_on": (bool, None, None, "live"), "ai_min_sure": (int, 0, 100, "live"),
+    "login_idle_min": (int, 5, 1440, "live"), "login_max_h": (int, 1, 168, "live"),
     "alarms_to_oceaneye": (bool, None, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
@@ -341,6 +343,7 @@ DEFAULTS = {
     "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "ai_on": False, "ai_min_sure": 50, "ai_approved": {}, "ai_dir": None, "alarms_to_oceaneye": False, "tracks_path": None,
     "oe_on": True, "oe_keys": [], "site_id": None,
     "users": [], "https_on": False, "cert_path": None, "key_path": None,
+    "login_idle_min": 30, "login_max_h": 12, "rec_encrypt": False, "rec_keys": [], "op_pin": False,
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     # virtual camera (window only)
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
@@ -423,6 +426,7 @@ def current_settings(a):
             "rec_on": bool(a.rec_on), "rec_interval": a.rec_interval, "rec_max_gb": a.rec_max_gb,
             "trk_min_sat": a.trk_min_sat, "trk_min_val": a.trk_min_val, "trk_max_kn": a.trk_max_kn,
             "trk_coast_s": a.trk_coast_s, "trk_trail_min": a.trk_trail_min, "ignore_areas": a.ignore_areas, "label_fields": a.label_fields, "ai_on": a.ai_on, "ai_min_sure": a.ai_min_sure,
+            "login_idle_min": a.login_idle_min, "login_max_h": a.login_max_h,
             "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
@@ -446,8 +450,9 @@ def save_config(a):
     os.replace(tmp, a.config_path)
 
 
-def apply_settings(a, grabber, hub, stats, updates):
-    """Validate and apply a dict of settings. Returns the list of effects triggered."""
+def apply_settings(a, grabber, hub, stats, updates, who=None, addr=""):
+    """Validate and apply a dict of settings. Returns the list of effects triggered.
+    who: the person changing them (written to the security log; None = not logged, e.g. the range)."""
     clean = {}
     for k, v in updates.items():
         if k not in SPEC:
@@ -492,7 +497,14 @@ def apply_settings(a, grabber, hub, stats, updates):
         hub.restart(port=a.serial_port, baud=a.serial_baud, enabled=a.serial_on)
     stats["version"] = stats.get("version", 0) + 1
     save_config(a)
+    if who is not None and stats.get("seclog"):
+        stats["seclog"].add("settings changed", who, addr, settings_text(clean))
     return sorted(effects)
+
+
+def settings_text(changes):
+    """Short text of changed settings for the security log (lists only by name)."""
+    return ", ".join(f"{k}={v}" if not isinstance(v, (list, dict)) else k for k, v in sorted(changes.items()))[:300]
 
 
 def set_range(a, grabber, hub, stats, nm, who=""):
@@ -529,7 +541,21 @@ def site_info(a, g, hub, stats):
 
 
 def make_handler(grabber, args, stats):
-    accounts = stats.setdefault("accounts", racc.Authenticator(lambda: args.users))
+    seclog = stats.setdefault("seclog", rsec.SecurityLog.at(os.path.join(HERE, "security_log.csv")))
+    sessions = stats.setdefault("sessions", rsec.Sessions())
+    seen = {}                                                # (user, address) -> time the login was last logged
+
+    def login_event(event, user, addr, detail):
+        if event == "login" and detail == "password":         # programs (VLC, OceanEye) log in again and again
+            key, now = (user, addr), time.time()
+            if now - seen.get(key, 0) < 12 * 3600:
+                return
+            seen[key] = now
+            if len(seen) > 1000:
+                seen.clear()
+        seclog.add(event, user, addr, "web sign-in" if detail == "page" else detail)
+    accounts = stats.setdefault("accounts", racc.Authenticator(lambda: args.users, login_event))
+    cookie = rsec.cookie_name(args.site_id)
     OPEN = {"name": "", "role": "admin", "open": True}       # login off: as before, anyone may do anything
                                                              # except tracks and remote control
 
@@ -548,16 +574,41 @@ def make_handler(grabber, args, stats):
             if args.verbose:
                 super().log_message(fmt, *a)
 
+        def token(self):
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == cookie:
+                    return v
+            return None
+
         def check_auth(self):
+            """Signed in by the sign-in page (cookie) or by a password with each request (VLC, programs)."""
             self.who = OPEN
             if not args.users:
                 return True
-            user, why = accounts.login(self.headers.get("Authorization"), self.client_address[0])
+            user, gone = sessions.get(self.token(), args.users, args.login_idle_min * 60, args.login_max_h * 3600)
             if user:
                 self.who = user
                 return True
+            if gone == "timeout":
+                seclog.add("signed out: time limit", "", self.client_address[0])
+            header = self.headers.get("Authorization")
+            user, why = accounts.login(header, self.client_address[0]) if header else (None, "missing")
+            if user:
+                self.who = {"name": user["name"], "role": user["role"]}
+                return True
             if why == "locked":
                 self.send_json({"error": "Too many wrong passwords from this address - wait 5 minutes"}, 429)
+                return False
+            mode = self.headers.get("Sec-Fetch-Mode")             # sent by browsers only
+            if mode == "navigate" and not header:                 # a page: to the sign-in page, then back
+                self.send_response(303)
+                self.send_header("Location", "/login?next=" + urllib.parse.quote(self.path, safe=""))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            if mode and not header:                               # a page's own request: the page goes to sign in
+                self.send_json({"error": "Sign in again", "login": "/login"}, 401)
                 return False
             body = b"Login needed"
             self.send_response(401)
@@ -600,6 +651,8 @@ def make_handler(grabber, args, stats):
             return bool(args.users) and racc.allowed(self.who["role"], "operator")
 
         def end_headers(self):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "same-origin")
             if getattr(self, "_cors", False):            # OceanEye may be a web page on another address
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Expose-Headers", "X-Timestamp, X-Capture-UTC")
@@ -641,11 +694,47 @@ def make_handler(grabber, args, stats):
                 raise ValueError("Expected a JSON object")
             return data
 
+        # ---- sign in and out (pages)
+        def sign_in(self):
+            try:
+                data = self.read_json()
+            except (TypeError, ValueError) as e:
+                self.send_json({"error": str(e)}, 400); return
+            if not args.users:
+                self.send_json({"ok": True}); return
+            user, why = accounts.check(str(data.get("name", ""))[:64], str(data.get("password", ""))[:256],
+                                       self.client_address[0], "page")
+            if not user:
+                self.send_json({"error": "Too many wrong passwords from this address - wait 5 minutes" if why == "locked"
+                                else "Wrong user name or password"}, 429 if why == "locked" else 401); return
+            tok = sessions.new(user, self.client_address[0])
+            body = json.dumps({"ok": True, "name": user["name"], "role": user["role"]}).encode()
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"{cookie}={tok}; Path=/; HttpOnly; SameSite=Strict"
+                                           + ("; Secure" if getattr(self.server, "https", False) else ""))
+            self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers(); self.wfile.write(body)
+
+        def sign_out(self):
+            s = sessions.end(self.token())
+            if s:
+                seclog.add("log out", s["name"], self.client_address[0])
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"{cookie}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+            self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+
         # ---- POST
         def do_POST(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/login":
+                self.sign_in(); return
+            if path == "/logout":
+                self.sign_out(); return
             if not self.check_auth():
                 return
-            path = urllib.parse.urlsplit(self.path).path
             if path not in ("/api/settings", "/api/control", "/api/palette/learn", "/api/tracks"):
                 self.send_error(404); return
             try:
@@ -664,7 +753,8 @@ def make_handler(grabber, args, stats):
                 self.send_json({"ok": True}); return
             if path == "/api/settings":
                 try:
-                    effects = apply_settings(args, grabber, stats.get("hub"), stats, data)
+                    effects = apply_settings(args, grabber, stats.get("hub"), stats, data, who=self.who["name"] or "web (login off)",
+                                             addr=self.client_address[0])
                 except ValueError as e:
                     self.send_json({"error": str(e)}, 400); return
                 self.send_json({"ok": True, "effects": effects, "settings": current_settings(args)})
@@ -767,6 +857,12 @@ def make_handler(grabber, args, stats):
             path, q = u.path, urllib.parse.parse_qs(u.query)
             if path.startswith("/oe/"):
                 self.oceaneye(path, q); return
+            if path == "/login":
+                if not args.users:
+                    self.send_response(303); self.send_header("Location", "/"); self.send_header("Content-Length", "0")
+                    self.end_headers(); return
+                self.send_body(web.login_page(args.site_name, bool(getattr(self.server, "https", False))), "text/html; charset=utf-8")
+                return
             if not self.check_auth():
                 return
             hub = stats.get("hub")
@@ -784,7 +880,7 @@ def make_handler(grabber, args, stats):
                     self.send_body(web.control(), "text/html; charset=utf-8")
             elif path == "/api/me":
                 self.send_json({"login": bool(args.users), "name": self.who["name"], "role": self.who["role"],
-                                "https": bool(getattr(self.server, "https", False)),
+                                "https": bool(getattr(self.server, "https", False)), "session": bool(self.who.get("session")),
                                 "roles": list(racc.ROLES)})
             elif path == "/playback":
                 self.send_body(web.playback(), "text/html; charset=utf-8")

@@ -16,9 +16,17 @@ _NAV = ('<a href="/">live view</a> &middot; <a href="/playback">playback</a> &mi
         '<span class="rl-oper"><a href="/control">control</a> &middot; </span><a href="/about">about &amp; help</a>'
         '<span class="rl-me"></span>')
 # every page: show who is signed in, and hide links the account cannot use
-_ME_JS = """fetch(location.origin+'/api/me').then(r=>r.json()).then(j=>{const R=j.roles.indexOf(j.role);
-document.querySelectorAll('.rl-me').forEach(e=>e.textContent=(j.login?' \u00b7 signed in as '+j.name+' ('+j.role+')':
- ' \u00b7 login off')+(j.https?' \u00b7 \U0001F512 encrypted':''));
+_ME_JS = """{const F=window.fetch;window.fetch=(...a)=>F(...a).then(r=>{if(r.status===401&&!/\\/login$/.test(String(a[0])))
+ location.href='/login?next='+encodeURIComponent(location.pathname+location.search);return r;});}
+function rlOut(){fetch(location.origin+'/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+ .then(()=>location.href='/login');}
+fetch(location.origin+'/api/me').then(r=>r.json()).then(j=>{const R=j.roles.indexOf(j.role);
+document.querySelectorAll('.rl-me').forEach(e=>{e.textContent=(j.login?' \u00b7 signed in as '+j.name+' ('+j.role+')':'')
+ +(j.https?' \u00b7 \U0001F512 encrypted':'');
+ if(j.session){const a=document.createElement('a');a.href='#';a.textContent='log out';a.onclick=ev=>{ev.preventDefault();rlOut();};
+  e.append(' \u00b7 ',a);}
+ if(!j.login||!j.https){const w=document.createElement('span');w.style.cssText='color:#ff8a65;font-weight:bold';
+  w.textContent=' \u00b7 \u26a0 '+(!j.login?'login is off: anyone on the network can use RadarLink':'not encrypted (no HTTPS)');e.append(w);}});
 document.querySelectorAll('.rl-admin').forEach(e=>{if(R<2)e.style.display='none';});
 document.querySelectorAll('.rl-oper').forEach(e=>{if(j.login&&R<1)e.style.display='none';});}).catch(()=>{});
 """
@@ -530,6 +538,35 @@ h2{font-size:15px;color:#8d8;margin:18px 0 6px;border-bottom:1px solid #244}
 .card{display:flex;gap:16px;align-items:center;background:#101a12;border:1px solid #244;border-radius:6px;padding:12px;flex-wrap:wrap}
 .card img{width:140px;height:140px;border-radius:6px;object-fit:cover;background:#333}
 .card table td{padding:2px 8px 2px 0;vertical-align:top}.k{color:#8a8}.note{color:#8a8;font-size:13px}"""
+
+
+LOGIN_CSS = """body{font-family:Segoe UI,Arial,sans-serif;background:#0b1622;color:#cde;margin:0;display:flex;
+min-height:100vh;align-items:center;justify-content:center}
+form{background:#132233;border:1px solid #2a4560;border-radius:8px;padding:24px 28px;width:300px;max-width:86vw}
+h1{font-size:20px;margin:0 0 2px}.s{color:#8ab;font-size:13px;margin-bottom:16px}
+label{display:block;font-size:13px;margin:10px 0 3px}input{width:100%;box-sizing:border-box;font-size:16px;padding:7px;
+background:#0b1622;color:#eef;border:1px solid #3a5878;border-radius:4px}
+button{margin-top:16px;width:100%;font-size:16px;padding:9px;background:#1f7a3a;color:#fff;border:0;border-radius:4px;cursor:pointer}
+#m{color:#ff8a65;font-size:13px;min-height:18px;margin-top:10px}.w{color:#ffb74d;font-size:12px;margin-top:12px}"""
+LOGIN_JS = r"""const q=new URLSearchParams(location.search),nx=q.get('next')||'/';
+const go=/^\/(?![\/\\])/.test(nx)?nx:'/';
+$=id=>document.getElementById(id);$('f').onsubmit=async ev=>{ev.preventDefault();$('b').disabled=true;$('m').textContent='';
+ try{const r=await fetch(location.origin+'/login',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({name:$('n').value.trim(),password:$('p').value})});const j=await r.json();
+  if(!r.ok)throw new Error(j.error||'Sign-in failed');location.replace(go);}
+ catch(e){$('m').textContent=e.message;$('p').value='';$('p').focus();$('b').disabled=false;}};$('n').focus();"""
+
+
+def login_page(site, https):
+    warn = "" if https else ('<div class="w">\u26a0 This connection is not encrypted (no HTTPS): the password can be '
+                             'read on the network. Ask the administrator to turn on HTTPS.</div>')
+    body = (f'<form id="f"><h1>RadarLink</h1><div class="s">{E(site)} &middot; sign in</div>'
+            '<label for="n">User name</label><input id="n" autocomplete="username" required>'
+            '<label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>'
+            f'<button id="b">Sign in</button><div id="m"></div>{warn}</form>')
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>RadarLink - sign in</title>
+<style>{LOGIN_CSS}</style></head><body>{body}<script>{LOGIN_JS}</script></body></html>"""
 
 
 def denied_page(msg):

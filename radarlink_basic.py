@@ -65,7 +65,8 @@ class BasicScreen:
         self.ab_op.pack(side="left", padx=(4, 0))
         self.ab_out = ttk.Button(self.top_bar, text="Log out admin", command=self.logout_pressed)
 
-        self.auth = racc.Authenticator(lambda: self.lists["users"])
+        self.auth = racc.Authenticator(lambda: self.lists["users"],
+                                       lambda ev, user, addr, how: self.seclog.add("admin " + ev + " at the radar PC", user, "radar PC"))
         self.mode, self.admin_name = "admin", ""
         self.last_use = time.time()
         for ev in ("<KeyPress>", "<ButtonPress>", "<Motion>", "<MouseWheel>"):
@@ -201,6 +202,7 @@ class BasicScreen:
                 if k in saved:
                     var.set(saved[k])
         self.operators.log("admin logout", self.admin_name + (" (10 minutes without use)" if idle else ""))
+        self.sec("admin log out at the radar PC", "10 minutes without use" if idle else "")
         self.admin_name = ""
         self.set_mode("basic")
         self.set_status("Admin logged out after 10 minutes without use" if idle else "Admin logged out")
@@ -345,6 +347,9 @@ class BasicScreen:
 
         def use(_=None):
             n = chosen()
+            duty = self.operators.duty
+            if n and not (duty and duty["number"] == n) and not self.pin_check(d, n):
+                return
             if n and run(lambda: self.operators.select(n)):
                 self.show_operator(); self.set_status(f"Operator on duty: {rops.short(self.operators.duty)}"); d.destroy()
 
@@ -353,12 +358,16 @@ class BasicScreen:
 
         def new():
             op = self.operator_form(d)
+            if op and self.pin_needed() and not self.pin_check(d, op["number"]):
+                load(op["number"]); return
             if op:
                 run(lambda: self.operators.select(op["number"]))
                 self.show_operator(); self.set_status(f"Operator on duty: {rops.short(op)}"); d.destroy()
 
         def edit():
             n = chosen()
+            if n and self.mode != "admin" and not self.pin_check(d, n):
+                return
             o = next((x for x in self.operators.all() if x["number"] == n), None)
             if o and self.operator_form(d, o):
                 self.show_operator(); load(n)
@@ -374,6 +383,8 @@ class BasicScreen:
         ttk.Button(bf, text="Correct…", style="Big.TButton", command=edit).pack(side="left")
         if self.mode == "admin":
             ttk.Button(bf, text="Delete", style="Big.TButton", command=delete).pack(side="left", padx=(5, 0))
+            if self.pin_needed():
+                ttk.Button(bf, text="Clear PIN", style="Big.TButton", command=lambda: self.pin_reset(d, chosen())).pack(side="left", padx=(5, 0))
         ttk.Button(bf, text="No operator", style="Big.TButton", command=nobody).pack(side="left", padx=5)
         tv.bind("<Double-Button-1>", lambda e: use() if tv.identify_row(e.y) else None)
         d.bind("<Escape>", lambda e: d.destroy()); tv.bind("<Return>", use)

@@ -16,5 +16,6 @@ release/
 updates/
 operators.json*
 operator_log.csv
+security_log*.csv
 /splash/
 track_history*.csv

@@ -96,8 +96,10 @@ class Authenticator:
     """Checks HTTP Basic logins against the user list; remembers good logins for a while (hashing is
     deliberately slow) and locks out addresses that keep guessing."""
 
-    def __init__(self, get_users):
+    def __init__(self, get_users, on_event=None):
         self.get_users = get_users
+        self.on_event = on_event   # (event, user, address, detail) -> written to the security log
+        self.refused = {}          # address -> time a lock-out was last logged
         self.lock = threading.Lock()
         self.cache = {}            # sha256(header) -> (name, role, expires, users signature)
         self.fails = {}            # address -> [times]
@@ -118,7 +120,14 @@ class Authenticator:
         self.log.append((time.time(), addr, user, result))
         del self.log[:-200]
 
-    def login(self, header, addr):
+    def _event(self, *a):
+        if self.on_event:
+            try:
+                self.on_event(*a)
+            except Exception as e:                  # the log must never stop a login
+                print(f"[!] security log: {e}")
+
+    def login(self, header, addr, how="password"):
         """-> (user dict, None) or (None, 'missing' | 'wrong' | 'locked')."""
         addr = addr.removeprefix("::ffff:")
         if not header or not header.startswith("Basic "):
@@ -131,25 +140,43 @@ class Authenticator:
             hit = self.cache.get(key)
             if hit and hit[2] > now and hit[3] == sig:
                 return {"name": hit[0], "role": hit[1]}, None
-        if self.locked(addr):
-            return None, "locked"
         try:
             name, _, pw = base64.b64decode(header[6:]).decode("utf-8").partition(":")
         except (ValueError, UnicodeDecodeError):
             name, pw = "", ""
-        user = next((u for u in users if u["name"].lower() == name.lower()), None)
-        if user and verify(user, pw):
+        user, why = self.check(name, pw, addr, how)
+        if user:
             with self.lock:
                 self.cache[key] = (user["name"], user["role"], now + CACHE_SECONDS, sig)
                 if len(self.cache) > 500:
                     self.cache = {k: v for k, v in self.cache.items() if v[2] > now}
+        return user, why
+
+    def check(self, name, pw, addr, how="password"):
+        """Name and password -> (user dict with hash, None) or (None, 'wrong' | 'locked'). Slow on purpose."""
+        addr = (addr or "").removeprefix("::ffff:")
+        now = time.time()
+        if self.locked(addr):
+            with self.lock:
+                first = now - self.refused.get(addr, 0) > LOCK_SECONDS
+                if first:
+                    self.refused[addr] = now
+            if first:
+                self._event("login refused", name[:32], addr, "too many wrong passwords from this address")
+            return None, "locked"
+        users = self.get_users() or []
+        user = next((u for u in users if u["name"].lower() == str(name).lower()), None)
+        if user and verify(user, pw):
+            with self.lock:
                 self._note(addr, user["name"], "ok")
-            return {"name": user["name"], "role": user["role"]}, None
+            self._event("login", user["name"], addr, how)
+            return {"name": user["name"], "role": user["role"], "hash": user["hash"]}, None
         if not user:
             verify({"salt": "00" * 16, "hash": "0" * 64}, pw)   # same time whether or not the user exists
         with self.lock:
             self.fails.setdefault(addr, []).append(now)
-            self._note(addr, name[:32], "wrong password")
+            self._note(addr, str(name)[:32], "wrong password")
+        self._event("login failed", str(name)[:32], addr, how + (", no such user" if not user else ", wrong password"))
         time.sleep(1)
         return None, "wrong"
 

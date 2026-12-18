@@ -12,13 +12,14 @@
 
 Layout:  <folder>/<YYYY-MM-DD UTC>/<HHMMSS>.png|.jpg  +  index.jsonl (one JSON line per picture)
 """
-import bisect, datetime, json, os, shutil, tempfile, threading, time
+import base64, bisect, datetime, json, os, shutil, tempfile, threading, time
 
 import cv2
 import numpy as np
 
 import radarlink_about as about
 import radarlink_operators as rops
+import radarlink_security as rsec
 
 INTERVALS = (10, 30, 60, 120, 300, 600, 900, 1800)          # seconds between pictures
 
@@ -81,6 +82,39 @@ def credit(frame, when="", operator="", layout=None):
 def credited_jpeg(frame, when="", quality=90, operator=""):
     ok, buf = cv2.imencode(".jpg", credit(frame, when, operator), [cv2.IMWRITE_JPEG_QUALITY, quality])
     return buf.tobytes() if ok else None
+
+
+# ---------------------------------------------------------------- encryption (optional)
+OPEN_FIELDS = ("t", "f", "n")                   # kept readable in an encrypted index: the time and the file
+
+
+def seal_meta(meta, key):
+    """Index line of an encrypted recording: time and file readable, everything else encrypted."""
+    rest = {k: v for k, v in meta.items() if k not in OPEN_FIELDS}
+    out = {k: meta[k] for k in OPEN_FIELDS}
+    out["x"] = base64.b64encode(rsec.encrypt(key, json.dumps(rest, separators=(",", ":")).encode())).decode()
+    return out
+
+
+def open_meta(m, keys):
+    """An index line with its encrypted part opened; {"locked": "..."} added when no key fits."""
+    if "x" not in m:
+        return m
+    out = {k: v for k, v in m.items() if k != "x"}
+    try:
+        out.update(json.loads(rsec.read_data(base64.b64decode(m["x"]), keys)))
+    except (ValueError, TypeError) as e:
+        out["locked"] = str(e)
+    return out
+
+
+def open_picture(data, keys):
+    """Picture bytes, decrypted if needed. Raises ValueError with a plain message when no key fits."""
+    return rsec.read_data(data, keys) if data else data
+
+
+def rec_keys(a):
+    return getattr(a, "rec_keys", None) or []
 
 
 # ---------------------------------------------------------------- recorder
@@ -165,8 +199,9 @@ class Recorder(threading.Thread):
         name = d.strftime("%H%M%S") + f"{int(t * 1000) % 1000:03d}.{ext}"
         folder = os.path.join(self.folder, day)
         os.makedirs(folder, exist_ok=True)
+        key = rec_keys(a)[0] if a.rec_encrypt and rec_keys(a) else None
         with open(os.path.join(folder, name), "wb") as f:
-            f.write(data)
+            f.write(rsec.encrypt(key, data) if key else data)
         w, h = g.out_size
         meta = {"t": round(t, 3), "f": name, "n": len(data), "w": w, "h": h,
                 "geom": g.geometry() if w else None, "own": own, "targets": targets,
@@ -174,7 +209,7 @@ class Recorder(threading.Thread):
                 "marks": g.marks(trail=False) if getattr(g, "tracker", None) else {},
                 "operator": rops.duty_of(a)}
         with open(os.path.join(folder, "index.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(meta, separators=(",", ":")) + "\n")
+            f.write(json.dumps(seal_meta(meta, key) if key else meta, separators=(",", ":")) + "\n")
         with self.lock:
             i = bisect.bisect(self.times, meta["t"])
             self.times.insert(i, meta["t"]); self.files.insert(i, f"{day}/{name}"); self.sizes.insert(i, len(data))
@@ -276,7 +311,8 @@ class Recorder(threading.Thread):
             except OSError:
                 pass
             self._meta_cache = (day, cache)
-        return self._meta_cache[1].get(name)
+        m = self._meta_cache[1].get(name)
+        return open_meta(m, rec_keys(self.a)) if m else m
 
     def picture(self, t):
         hit = self.find(t)
@@ -284,9 +320,10 @@ class Recorder(threading.Thread):
             return None, None
         try:
             with open(hit[1], "rb") as f:
-                return hit[0], f.read()
+                data = f.read()
         except OSError:
             return None, None
+        return hit[0], open_picture(data, rec_keys(self.a))          # ValueError when encrypted with an unknown key
 
     def operator_text(self, t):
         """Strip text for the operator recorded at time t ("" for recordings made before operators were saved)."""
@@ -307,8 +344,12 @@ class Recorder(threading.Thread):
         fps = min(max(float(fps), 0.5), 30.0)
         size = None
         frames, texts = [], []
+        locked = None
         for t in times:
-            _, data = self.picture(t)
+            try:
+                _, data = self.picture(t)
+            except ValueError as e:
+                locked, data = str(e), None
             img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
             if img is None:
                 continue
@@ -320,7 +361,7 @@ class Recorder(threading.Thread):
             frames.append(img)
             texts.append((when, self.operator_text(t) if operators else ""))
         if not frames:
-            raise ValueError("The recorded pictures could not be read")
+            raise ValueError(locked or "The recorded pictures could not be read")
         layout = strip_layout(size[0], set(texts))
         frames = [credit(f, *x, layout) for f, x in zip(frames, texts)]
         if fmt == "gif":
