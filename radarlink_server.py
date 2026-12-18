@@ -37,6 +37,7 @@ import numpy as np
 
 import radarlink_about as about
 import radarlink_accounts as racc
+import radarlink_handover as rho
 import radarlink_live as rlive
 import radarlink_control as rctl
 import radarlink_oceaneye as roe
@@ -324,6 +325,7 @@ SPEC = {
     "ai_on": (bool, None, None, "live"), "ai_min_sure": (int, 0, 100, "live"),
     "login_idle_min": (int, 5, 1440, "live"), "login_max_h": (int, 1, 168, "live"),
     "link_max": (str, rlive.LEVELS, None, "live"), "data_limit_gb": (float, 0, 100000, "live"),
+    "ho_wait_min": (int, rho.WAITS[0], rho.WAITS[1], "live"),
     "alarms_to_oceaneye": (bool, None, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
@@ -348,6 +350,7 @@ DEFAULTS = {
     "login_idle_min": 30, "login_max_h": 12, "rec_encrypt": False, "rec_keys": [], "op_pin": False,
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     "relay_share": False, "link_max": "high", "data_limit_gb": 0.0,
+    "ho_on": False, "ho_sites": [], "ho_wait_min": 15, "ho_url": "",
     # virtual camera (window only)
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     # remote control (window only, never changed from the web)
@@ -405,6 +408,11 @@ def init_args(a):
     if not a.key_path:
         a.key_path = os.path.join(HERE, "certs", "radarlink.key")
     try:
+        a.ho_sites = rho.validate_sites(a.ho_sites or [])
+    except ValueError as e:
+        print(f"[!] {e} - handover sites ignored")
+        a.ho_sites = []
+    try:
         a.oe_keys = roe.validate_keys(a.oe_keys or [])
     except ValueError as e:
         print(f"[!] {e} - OceanEye keys ignored")
@@ -430,7 +438,7 @@ def current_settings(a):
             "trk_min_sat": a.trk_min_sat, "trk_min_val": a.trk_min_val, "trk_max_kn": a.trk_max_kn,
             "trk_coast_s": a.trk_coast_s, "trk_trail_min": a.trk_trail_min, "ignore_areas": a.ignore_areas, "label_fields": a.label_fields, "ai_on": a.ai_on, "ai_min_sure": a.ai_min_sure,
             "login_idle_min": a.login_idle_min, "login_max_h": a.login_max_h,
-            "link_max": a.link_max, "data_limit_gb": a.data_limit_gb,
+            "link_max": a.link_max, "data_limit_gb": a.data_limit_gb, "ho_wait_min": a.ho_wait_min,
             "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
@@ -448,6 +456,8 @@ def save_config(a):
         cfg = {}
     cfg.update(current_settings(a))
     cfg["crop_on"] = a.area_mode == "box"          # older versions read this
+    if getattr(a, "ho_sites", None) is not None:   # a site paired while running; keys protected by Windows
+        cfg["ho_sites"] = rsec.protect_cfg({"ho_sites": a.ho_sites})["ho_sites"]
     tmp = a.config_path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(cfg, f, indent=2)
@@ -562,6 +572,7 @@ def make_handler(grabber, args, stats):
     cookie = rsec.cookie_name(args.site_id)
     meter, live = stats.get("meter"), stats.get("live")
     live_seen = stats.setdefault("live_seen", {})            # live viewers (page id -> last seen)
+    ho_bad = {}                                              # address -> times of refused handover messages
     own_nets = stats.setdefault("own_nets", local_nets())
     OPEN = {"name": "", "role": "admin", "open": True}       # login off: as before, anyone may do anything
                                                              # except tracks and remote control
@@ -782,6 +793,8 @@ def make_handler(grabber, args, stats):
                 self.sign_in(); return
             if path == "/logout":
                 self.sign_out(); return
+            if path == "/api/handover":                        # another radar site; the pair key proves who it is
+                self.handover_in(); return
             if not self.check_auth():
                 return
             if path not in ("/api/settings", "/api/control", "/api/palette/learn", "/api/tracks"):
@@ -831,6 +844,21 @@ def make_handler(grabber, args, stats):
                     self.send_json({"ok": True, "id": grabber.ai_accept(str(data.get("id")), who)}); return
                 if act == "ai_reject":
                     grabber.ai_reject(str(data.get("id")), who); self.send_json({"ok": True}); return
+                if str(act).startswith("ho_") or act == "handover":
+                    ho = stats.get("handover")
+                    if not ho:
+                        raise ValueError("Handover is not available")
+                    if act == "handover":
+                        self.send_json({"ok": True, "hid": ho.offer(str(data.get("id")), str(data.get("to")), who)}); return
+                    if act == "ho_accept":
+                        x = num("x") if data.get("x") is not None else None
+                        y = num("y") if x is not None else None
+                        self.send_json({"ok": True, "id": ho.accept(str(data.get("hid")), who, None, x, y)}); return
+                    if act == "ho_reject":
+                        ho.reject(str(data.get("hid")), who, str(data.get("reason") or "")); self.send_json({"ok": True}); return
+                    if act == "ho_cancel":
+                        ho.cancel(str(data.get("hid")), who); self.send_json({"ok": True}); return
+                    raise ValueError("Unknown action")
                 if act == "group":
                     label = {k: data[k] for k in ("name", "note", "type", "identity", "count") if data.get(k) is not None}
                     gid = trk.group_add(num("x"), num("y"), num("a"), num("b"), num("ang"), data.get("kind", "moving"), who, **label)
@@ -906,6 +934,8 @@ def make_handler(grabber, args, stats):
             path, q = u.path, urllib.parse.parse_qs(u.query)
             if path.startswith("/oe/"):
                 self.oceaneye(path, q); return
+            if path == "/api/handover":
+                self.send_json({"error": "POST only"}, 405); return
             if path == "/login":
                 if not args.users:
                     self.send_response(303); self.send_header("Location", "/"); self.send_header("Content-Length", "0")
@@ -965,7 +995,9 @@ def make_handler(grabber, args, stats):
                 marks = grabber.marks()
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
                                 "held": bool(trk and trk.held), "marks": self.marks_out(marks), "ai": grabber.ai_out(geom if w else None), "label_fields": args.label_fields,
-                                "png": bool(args.png_on), "link": self.link_info(), "tracks": self.tracks_out(tracks), "alarms": alarms,
+                                "png": bool(args.png_on), "link": self.link_info(),
+                                "handover": stats["handover"].screen(geom, own, tracks) if stats.get("handover") and w else {"on": False},
+                                "tracks": self.tracks_out(tracks), "alarms": alarms,
                                 "duty": self.duty(), "login": bool(args.users),
                                 "operator": self.operator(), "user": self.who["name"],
                                 "points": ov.project(targets, own, geom, args) if w else [],
@@ -1048,6 +1080,24 @@ def make_handler(grabber, args, stats):
                 self.stream(clean=q.get("clean") == ["1"], png=q.get("fmt") == ["png"])
             else:
                 self.send_error(404)
+
+        def handover_in(self):
+            ho, now, ip = stats.get("handover"), time.time(), self.peer()
+            bad = ho_bad.setdefault(ip, [])
+            bad[:] = [t for t in bad if now - t < 60]
+            if len(bad) >= 30:
+                self.send_json({"error": "Too many refused messages - wait a minute"}, 429); return
+            try:
+                d = json.loads(self._body or b"{}")
+                frm, to, data = str(d["from"]), str(d["to"]), d["data"]
+            except (ValueError, KeyError, TypeError):
+                bad.append(now); self.send_json({"error": "Bad message"}, 400); return
+            if not ho or to != args.site_id:
+                bad.append(now); self.send_json({"error": "This is not the site the message is for"}, 404); return
+            why = ho.receive(frm, data, "direct")
+            if why:
+                bad.append(now); self.send_json({"error": why}, 403); return
+            self.send_json({"ok": True})
 
         def link_info(self):
             out = rlive.summary(args, meter) if meter else {"cap": "high"}
@@ -1380,10 +1430,12 @@ def _setup(a):
     trk = rtrk.Tracker(g, a, a.tracks_path)
     g.tracker = trk
     g.ai = rai.Runner(g, a, a.ai_dir)
+    seclog = rsec.SecurityLog.at(os.path.join(HERE, "security_log.csv"))
     meter = rlive.DataMeter(os.path.join(HERE, "data_use.json"))
     live = rlive.LiveEncoder(g, a)
     stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam, "recorder": rec,
-             "tracker": trk, "started": time.time(), "oe_usage": roe.Usage(), "meter": meter, "live": live}
+             "tracker": trk, "started": time.time(), "oe_usage": roe.Usage(), "meter": meter, "live": live,
+             "seclog": seclog}
     srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
     srv.daemon_threads = True
     srv.https = bool(ctx)
@@ -1396,6 +1448,8 @@ def _setup(a):
     link = rrel.SiteLink(a, a.port)                      # outward connection to the ops room relay (if on)
     stats["relay"] = srv.radar_relay = link
     link.meter = meter
+    ho = rho.Handover(g, a, trk, link, os.path.join(HERE, "handover.json"), seclog)
+    stats["handover"] = srv.radar_handover = ho
     srv.radar_live, srv.radar_meter, srv.radar_inner = live, meter, []
     if a.relay_on:
         # the relay's viewers come in here (not through the network port), so their data is counted and,
@@ -1418,6 +1472,7 @@ def _setup(a):
     trk.start()
     g.ai.start()
     live.start()
+    ho.start()
     link.start()
     if a.vcam_on:
         cam.start_cam()
@@ -1438,7 +1493,7 @@ def stop_server(g, srv):
     for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
                  getattr(srv, "radar_vcam", None), getattr(srv, "radar_recorder", None),
                  getattr(srv, "radar_tracker", None), getattr(srv, "radar_relay", None), getattr(srv, "radar_ai", None),
-                 getattr(srv, "radar_live", None)):
+                 getattr(srv, "radar_live", None), getattr(srv, "radar_handover", None)):
         if part:
             part.stop() if hasattr(part, "stop") else part.close()
     for s in getattr(srv, "radar_inner", []):

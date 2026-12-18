@@ -520,7 +520,7 @@ class Marks:
 
     # ---- saved with the tracks
     GROUP_KEEP = ("id", "name", "note", "type", "identity", "created", "by", "operator", "count", "kind", "a", "b", "ang",
-                  "e", "n", "ve", "vn", "P", "t", "seen", "fixes", "trail")
+                  "e", "n", "ve", "vn", "P", "t", "seen", "fixes", "trail", "common", "handovers")
 
     def save_marks(self):
         return {"groups": [dict({k: g.get(k) for k in self.GROUP_KEEP},

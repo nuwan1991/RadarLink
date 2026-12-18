@@ -260,7 +260,7 @@ class Tracker(rmk.Marks, threading.Thread):
             self.next_no = int(d.get("next_no", 1))
             now = self.clock()
             for s in d.get("tracks", []):
-                t = {k: s.get(k) for k in ("id", "name", "note", "created", "by", "operator")}
+                t = {k: s.get(k) for k in ("id", "name", "note", "created", "by", "operator", "common", "handovers")}
                 if isinstance(s.get("ai"), dict):
                     t["ai"] = {"name": _clean_text(s["ai"].get("name"), 40), "version": _clean_text(s["ai"].get("version"), 20),
                                "sure": int(s["ai"].get("sure") or 0)}
@@ -301,7 +301,7 @@ class Tracker(rmk.Marks, threading.Thread):
             return
         self.history.flush()
         keep = ("id", "name", "note", "type", "identity", "ai", "created", "by", "operator", "e", "n", "ve", "vn", "P", "t", "seen",
-                "fixes", "area", "trail")
+                "fixes", "area", "trail", "common", "handovers")
         rows = []
         geom, own = self._now_geom()
         for t in self.tracks.values():
@@ -363,6 +363,16 @@ class Tracker(rmk.Marks, threading.Thread):
         with self.lock:
             self._note(who, text)
             self._record(who, text, {"id": "", "name": ""})
+
+    def edit_extra(self, tid, who, event, detail="", missing_ok=False):
+        """A line in a track's history for something done outside the tracker (handover)."""
+        with self.lock:
+            t = self.tracks.get(tid) or self.groups.get(tid)
+            if not t:
+                if missing_ok:
+                    return
+                raise ValueError(f"No track {tid}")
+            self._log(who, event, t, detail)
 
     def ai_rejected(self, sid, e, n, who, detail):
         """An operator rejected an AI suggestion: kept in the history (useful for training)."""
@@ -912,7 +922,7 @@ class Tracker(rmk.Marks, threading.Thread):
         oriented = _ref(own, geom.get("orientation", "N")) is not None
         osp = own.get("spd") if own.get("spd") is not None else own.get("sog")
         ocr = own.get("crs") if own.get("crs") is not None else own.get("cog")
-        d = {k: t.get(k) for k in ("id", "name", "note", "type", "identity", "state", "by", "operator")}
+        d = {k: t.get(k) for k in ("id", "name", "note", "type", "identity", "state", "by", "operator", "common")}
         if "kind" not in t:
             d["ai"] = t.get("ai")
         dt = 0.0 if t["frozen"] else min(3.0, max(0.0, now - t["t"]))
@@ -996,7 +1006,9 @@ def alarm_lines(alarms):
         out.append(f"⚠ {ALARM_TEXT['check']}. {len(held)} track{'s' if len(held) > 1 else ''} held"
                    + (" [silenced]" if all(a["acked"] for a in held) else ""))
     for a in alarms:
-        if a["kind"] != "check":
+        if a["kind"] == "handover":
+            out.append(f"⚠ {a['text']}" + (" [silenced]" if a["acked"] else ""))
+        elif a["kind"] != "check":
             out.append(f"⚠ {a['name']} ({a['track']}): {a['text']}"
                        + ("" if a["active"] else " - over" if a["kind"] == "zone" else " - recovered")
                        + (" [silenced]" if a["acked"] else ""))

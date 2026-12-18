@@ -29,6 +29,8 @@ import radarlink_marks as rmk
 import radarlink_marksui as rmarksui
 import radarlink_aiui as raiui
 import radarlink_live as rlive
+import radarlink_handover as rho
+import radarlink_houi as rhoui
 import radarlink_secui as rsecui
 import radarlink_security as rsec
 import radarlink_tracks as rtrk
@@ -47,6 +49,7 @@ DEFAULTS = {
     "host": "0.0.0.0", "port": 8080, "auth": True, "https_on": True,          # HTTPS on for new installations
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
     "relay_share": False, "link_max": "high", "data_limit_gb": 0.0,
+    "ho_on": False, "ho_wait_min": 15, "ho_url": "",
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": os.path.join(HERE, "recordings"),
     "autostart": False, "verbose": False, "basic_on": True,
     "serial_on": False, "serial_port": "", "serial_baud": 38400, "nmea_port": 10110,
@@ -61,7 +64,7 @@ DEFAULTS = {
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
     "control_line_ending": "CRLF", "control_password": "", "control_idle_min": 30.0,
 }
-LISTS = {"boxes": [], "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "control_commands": [], "png_palette": [], "oe_keys": [], "users": []}          # list settings (not shown as single fields)
+LISTS = {"boxes": [], "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "control_commands": [], "png_palette": [], "oe_keys": [], "users": [], "ho_sites": []}          # list settings (not shown as single fields)
 RESOLUTIONS = ["640x480", "800x600", "1024x768", "1280x720", "1280x1024",
                "1366x768", "1600x1200", "1920x1080"]
 AREA_KEYS = ("area_mode", "crop_x", "crop_y", "crop_w", "crop_h", "circle_cx", "circle_cy", "circle_r",
@@ -131,7 +134,7 @@ def alarm_beep():
         pass
 
 
-class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk):
+class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.HandoverUI, tk.Tk):
     def __init__(self):
         super().__init__()
         gc.disable()                                          # done in tick(), see clean_up()
@@ -208,7 +211,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
         self.deiconify(); self.lift()
         if self.lost_keys:
             self.after(800, lambda: messagebox.showwarning(APP, "These settings were protected on another PC and must be "
-                       "entered again (an admin, in the settings):\n\n" + "\n".join("- " + rsecui.SECRET_NAMES[k] for k in self.lost_keys)
+                       "entered again (an admin, in the settings):\n\n" + "\n".join("- " + rsecui.LOST_NAMES[k] for k in self.lost_keys)
                        + ("\n\nFor encrypted recordings: Recording tab, Enter a recovery key." if "rec_key" in self.lost_keys else "")))
         self.after(100, self.focus_force)
 
@@ -251,6 +254,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
             raise ValueError("Circle radius must be at least 8 and range greater than 0")
         if self.g:                                  # the palette is learned by the running server
             self.lists["png_palette"] = list(self.g.a.png_palette)
+            self.lists["ho_sites"] = [dict(s) for s in self.g.a.ho_sites]   # a site may have been paired meanwhile
         cfg.update({k: list(v) for k, v in self.lists.items()})
         cfg["panel_open"] = self.panel_open
         cfg["site_id"] = self.site_id
@@ -294,6 +298,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
         a.control_commands = list(c["control_commands"])
         a.png_palette = list(c["png_palette"])
         a.oe_keys = list(c["oe_keys"])
+        a.ho_sites = [dict(s) for s in c["ho_sites"]]
         a.site_id = self.site_id
         a.ai_approved = dict(self.ai_appr)
         a.rec_keys = list(self.rec_keys)
@@ -431,9 +436,11 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
         self.tv_trk.pack(side="left", fill="x", expand=True)
         tb = ttk.Frame(self.trk_frame); tb.pack(side="left", fill="y", padx=4)
         for txt, cmd in (("Label…", self.trk_rename), ("Re-click", self.trk_reclick),
-                         ("Confirm", self.trk_confirm), ("Drop", self.trk_drop)):
+                         ("Confirm", self.trk_confirm), ("Drop", self.trk_drop), ("Hand over…", self.ho_offer_sel)):
             ttk.Button(tb, text=txt, width=9, command=cmd).pack(pady=1)
         self.trk_hint = ttk.Label(right, text="", foreground="#b36b00")
+        self.lbl_ho = ttk.Label(right, text="", foreground="#a85d00", wraplength=900, justify="left")
+        self._ho_st = None
         self.trk_mode = None                      # None | "add" | "area" | track id to re-click
         self.area_pts = []                        # ignore area being drawn: NM east / north
         self.canvas = tk.Canvas(right, bg="black", highlightthickness=0, cursor="fleur")
@@ -673,6 +680,11 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
         pt = self.canvas_to_picture(e.x, e.y)
         m = tk.Menu(self, tearoff=0)
         t = self.trk_near(e.x, e.y)
+        hx = None if t else self.ho_near(e.x, e.y)
+        if hx:
+            self.ho_menu(m, hx, pt)
+            m.tk_popup(e.x_root, e.y_root)
+            return
         sugg = None if t else self.ai_near(e.x, e.y)
         if sugg:
             self.ai_menu(m, sugg)
@@ -688,6 +700,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
             m.add_command(label="Re-click (then click where it is)", command=lambda: self.trk_reclick(t["id"]))
             if t["state"] != "tracking":
                 m.add_command(label="Confirm", command=lambda: self.trk_do(lambda k: k.confirm(t["id"], "radar PC")))
+            self.ho_track_menu(m, t)
             m.add_command(label="Drop track", command=lambda: self.trk_drop(t["id"]))
         elif pt:
             m.add_command(label="New track here…", command=lambda: self.trk_do(
@@ -760,6 +773,12 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
                     f(t["tcpa"]), rtrk.state_text(t), note))
             if sel and self.tv_trk.exists(sel[0]):
                 self.tv_trk.selection_set(sel[0])
+            hot = self.ho_text(self._ho_st)
+            self.lbl_ho.config(text=hot)
+            if hot and not self.full and not self.lbl_ho.winfo_ismapped():
+                self.lbl_ho.pack(side="bottom", fill="x", before=self.canvas)
+            elif (not hot or self.full) and self.lbl_ho.winfo_ismapped():
+                self.lbl_ho.pack_forget()
             if (tracks or groups) and not self.full and not self.trk_frame.winfo_ismapped():
                 self.trk_frame.pack(side="bottom", fill="x", pady=(2, 0), before=self.canvas)
             elif not tracks and not groups:
@@ -1117,6 +1136,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
                         "on the first connection; a different relay certificate is refused until you press "
                         "Forget."); r += 1
         r = self.build_link(t, r, cfg)
+        r = self.build_handover(t, r, cfg)
         ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8); r += 1
         ttk.Label(t, text=f"Program and updates  (version {about.VERSION})", font=("Segoe UI", 9, "bold")
                   ).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
@@ -2088,7 +2108,9 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
         self.show_ai()
         ok = False
         if time.time() - getattr(self, "_oe_t", 0) > 3:
-            self._oe_t = time.time(); self.show_relay(); self.show_offer(); self.show_data()
+            self._oe_t = time.time(); self.show_relay(); self.show_offer(); self.show_data(); self.ho_list()
+            if self.g and [dict(s) for s in self.g.a.ho_sites] != self.lists["ho_sites"]:
+                self.save_cfg(quiet=True)                     # a site was paired while running
             if g:
                 self.show_keys()
         if g:
@@ -2118,6 +2140,9 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
                     sugg = g.ai_out()["suggestions"]
                     if sugg:
                         frame = rmk.draw_suggestions(frame.copy(), sugg)
+                self._ho_st = self.ho_state()
+                if self.preview_overlay.get() and self._ho_st:
+                    frame = self.ho_draw(frame, self._ho_st)
                 if g.tracker:
                     frame = self.draw_admin_areas(frame)
                 self.draw(frame, self.fs_compose(ok) if self.full else None)

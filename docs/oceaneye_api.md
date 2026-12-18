@@ -164,6 +164,7 @@ Here `cx`, `cy` is the radar centre and `r` is the pixel radius of `range_nm`.
 | `identity` | From 2.2.0: `unknown`, `friendly`, `neutral`, `suspect` or `hostile`. Set by the operator. |
 | `quality` | From 2.2.0: `good`, `weak`, `estimated` (no echo at the moment, position predicted) or `lost` |
 | `ai` | From 2.2.0: `null`, or `{"name", "version", "sure"}` when the track was started from an AI suggestion |
+| `common` | From 2.2.0: `null`, or the number the target has at every site after a handover between sites: the first site's name and its track number, e.g. `Site A T4`. Use it to join the same target seen by several sites. |
 | `age_s` | Seconds since the echo was last seen |
 | `brg` | True bearing from the radar, in degrees |
 | `dist` | Distance from the radar, in NM |
@@ -181,6 +182,8 @@ Alarm fields:
 - `kind` is the state that raised the alarm. From 2.2.0 it can also be `zone` (the track or group entered or left a
   guard zone; `zone` is then the id of the zone, and `active: false` means it is over) and `splitting` (groups only).
 - `track` is the id of the track, or of the group (`G1`) when the alarm belongs to a group.
+- From 2.2.0 `kind` can be `handover` (a target handed over by another site is expected, was rejected, or was not
+  answered in time). `track` is then `ho:` and the handover's number, not a track id.
 
 #### groups (from 2.2.0)
 Several echoes followed and labelled as one. They are a separate list beside `tracks`, so a program that reads only

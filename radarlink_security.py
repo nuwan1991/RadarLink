@@ -62,6 +62,9 @@ def protect_cfg(cfg):
     for k in SECRET_KEYS:
         if out.get(k) and not str(out[k]).startswith(PREFIX):
             out[k] = protect(out[k])
+    if isinstance(out.get("ho_sites"), list):                 # handover keys of the paired sites
+        out["ho_sites"] = [dict(s, key=protect(s["key"]) if s.get("key") and not str(s["key"]).startswith(PREFIX) else s.get("key", ""))
+                           for s in out["ho_sites"] if isinstance(s, dict)]
     return out
 
 
@@ -73,6 +76,13 @@ def unprotect_cfg(cfg):
             cfg[k], ok = unprotect(cfg[k])
             if not ok:
                 lost.append(k)
+    for s in cfg.get("ho_sites") or []:
+        if isinstance(s, dict) and s.get("key"):
+            s["key"], ok = unprotect(s["key"])
+            if not ok:
+                s["key"] = ""
+                if "ho_sites" not in lost:
+                    lost.append("ho_sites")
     return lost
 
 

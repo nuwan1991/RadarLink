@@ -66,6 +66,15 @@ function drawSugg(root,S,W,click){root.replaceChildren();const k=W/(root.ownerSV
   const tx=a.x-a.w/2-3*s,ty=a.y+a.h/2+3*s+Math.max(11*s,10*k),fs=Math.max(11*s,10*k);   // text only where it has room
   if(P.some(p=>Math.abs(p[0]-tx)<3.6*fs&&Math.abs(p[1]-ty)<1.2*fs))continue;P.push([tx,ty]);
   const t=E('text',{x:tx,y:ty,fill:MK.ai,'font-size':Math.max(11*s,10*k),'font-family':'sans-serif','font-weight':'bold'});t.textContent='AI '+a.sure+'%';}}
+// targets handed over by another site: broken circle where expected, square on the echo RadarLink suggests
+function drawHo(root,H,W,click){if(!H||!H.on)return;const k=W/(root.ownerSVGElement.getBoundingClientRect().width||W),s=Math.max(W/800,.7*k),C='#ff9f1a';
+ for(const h of H.incoming||[]){if(h.state!=='expected'||h.x==null)continue;const g=document.createElementNS(SVG,'g');g.setAttribute('class','k');root.appendChild(g);
+  if(click)g.onclick=ev=>click(h,ev);const E=(t,o)=>{const x=document.createElementNS(SVG,t);for(const q in o)x.setAttribute(q,o[q]);g.appendChild(x);return x;};
+  E('circle',{cx:h.x,cy:h.y,r:Math.max(h.r,6*s),fill:'rgba(255,159,26,.08)',stroke:C,'stroke-width':1.6*s,'stroke-dasharray':6*s+' '+4*s});
+  if(h.sx!=null){const q=7*s;E('rect',{x:h.sx-q,y:h.sy-q,width:2*q,height:2*q,fill:'transparent',stroke:C,'stroke-width':1.6*s});}
+  const fs=Math.max(11*s,10*k),m=Math.floor(Math.max(0,h.left_s||0)/60),sc=Math.max(0,h.left_s||0)%60;
+  const t=E('text',{x:h.x-h.r,y:h.y+h.r+fs*1.1,fill:C,'font-size':fs,'font-family':'sans-serif','font-weight':'bold'});
+  t.textContent=h.name+' from '+h.from_name+' '+m+':'+String(sc).padStart(2,'0');}}
 function drawMarks(root,tracks,marks,F,W,H,click){root.replaceChildren();const M=marks||{},L=[],
   k=W/(root.ownerSVGElement.getBoundingClientRect().width||W),s=Math.max(W/800,.7*k),fs=Math.max(12*s,10.5*k),lh=1.17*fs;   // k: picture pixels per screen pixel, so a phone can be read
  const E=(t,a,p)=>{const x=document.createElementNS(SVG,t);for(const k in a)x.setAttribute(k,a[k]);(p||root).appendChild(x);return x;};
@@ -132,6 +141,7 @@ vp.addEventListener('click',e=>{if(!MODE||!G||e.target.closest('#zc,#shp'))retur
  const m=MODE;setMode(null);
  if(m==='add')tpost({action:'add',x,y}).then(j=>j&&later(j.id,t=>labelForm(t,true)));
  else if(m==='place')form('New place',[['name','Name','text','']],v=>send({action:'place',x,y,name:v.name}));
+ else if(String(m).startsWith('ho:'))tpost({action:'ho_accept',hid:m.slice(3),x,y}).then(j=>j&&later(j.id,t=>labelForm(t)));
  else tpost({action:'move',id:m,x,y});});
 for(const b of ['shd','shc'])$(b).onpointerdown=e=>e.stopPropagation();
 $('shc').onclick=e=>{e.stopPropagation();setMode(null);};
@@ -185,6 +195,17 @@ function pick(d,ev,what){if(MODE)return;ev.stopPropagation();
 function suggest(a,ev){if(MODE)return;ev.stopPropagation();
  popup(ev,[['AI suggestion',a.id],['Sure',a.sure+' %'],(O.operator?'Accept it to start a track on it.':'An operator can accept it.')],
   O.operator?[['Accept',()=>tpost({action:'ai_accept',id:a.id}).then(j=>j&&later(j.id,t=>labelForm(t,true)))],['Reject',()=>tpost({action:'ai_reject',id:a.id})]]:[]);}
+function hoPick(h,ev){if(MODE)return;ev.stopPropagation();
+ popup(ev,[['Handover from',h.from_name],['Common number',h.common],['Name',h.name],['Type',MK.types[h.type]||'-'],['Identity',MK.ids[h.identity]||'-'],['Note',h.note||'-'],
+  ['Speed',n(h.spd)+' kn'],['Course',n(h.crs)+'\u00b0'],['Handed over by',h.by||'-'],['Answer within',Math.ceil((h.left_s||0)/60)+' min'],
+  (h.sx!=null?'The square is the echo RadarLink suggests.':'No echo near the expected position yet.')],
+  O.operator?(h.sx!=null?[['Accept on the suggested echo',()=>tpost({action:'ho_accept',hid:h.hid}).then(j=>j&&later(j.id,t=>labelForm(t)))]]:[]).concat(
+   [['Accept on an echo I tap',()=>setMode('ho:'+h.hid,'Tap the echo of '+h.name+' (Esc to cancel)')],
+    ['Reject\u2026',()=>form('Reject '+h.name,[['reason','Why (the other site is told)','text','']],v=>{if(!v.reason.trim())throw new Error('Give a reason');return send({action:'ho_reject',hid:h.hid,reason:v.reason.trim()});})]]):[]);}
+function hoActs(t){const H=O.handover;if(!H||!H.on||!O.operator)return [];
+ const busy=(H.outgoing||[]).filter(h=>h.tid===t.id&&(h.state==='sending'||h.state==='offered'));
+ return busy.map(h=>['Withdraw handover to '+h.to_name,()=>tpost({action:'ho_cancel',hid:h.hid})]).concat(busy.length?[]:
+  (H.sites||[]).filter(s=>s.send&&!s.pending).map(s=>['Hand over to '+s.name+(s.link==='down'?' (link down - waits)':''),()=>tpost({action:'handover',id:t.id,to:s.id})]));}
 function again(t){if(t.kind)startShape(t.id,{x:t.x,y:t.y,a:t.a,b:t.b,ang:t.ang});else setMode(t.id,'Tap where '+t.name+' is now (Esc to cancel)');}
 function dropIt(t){if(confirm('Drop '+(t.kind?'group ':'track ')+t.name+'?'))tpost({action:'drop',id:t.id});}
 function tinfo(t,ev){const g=!!t.kind;
@@ -192,7 +213,7 @@ function tinfo(t,ev){const g=!!t.kind;
   [['Bearing',n(t.brg)+'\u00b0'],['Distance',n(t.dist,2)+' NM'],['Speed',n(t.spd)+' kn'],['Course',n(t.crs)+'\u00b0'],['CPA'+(g?' of the edge':''),n(t.cpa,2)+' NM'],['TCPA',n(t.tcpa)+' min'],['State',sttx(t)],
   ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.operator?opn(t.operator):t.by||'-']].concat(t.ai?[['Suggested by',t.ai.name+' '+t.ai.version+' ('+t.ai.sure+' %)']]:[]));
  popup(ev,rows,O.operator?[['Label',()=>labelForm(t)],[g?'Move / resize':'Re-click',()=>again(t)]].concat(t.state!=='tracking'?[['Confirm',()=>tpost({action:'confirm',id:t.id})]]:[],
-  [['History',()=>{location.href='/api/history.csv?id='+t.id;}],['Drop',()=>dropIt(t)]]):[]);}
+  hoActs(t),[['History',()=>{location.href='/api/history.csv?id='+t.id;}],['Drop',()=>dropIt(t)]]):[]);}
 function ttable(){const g=(O.marks||{}).groups||[],T=O.tracks||[],used=new Set(),rows=[];
  for(const x of g){rows.push([x,'']);for(const t of T)if(x.tracks.includes(t.id)&&!used.has(t.id)){used.add(t.id);rows.push([t,'\u2514 ']);}}
  for(const t of T)if(!used.has(t.id))rows.push([t,'']);

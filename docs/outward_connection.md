@@ -47,6 +47,13 @@ Sites on the internal network don't need the relay. Viewers can keep connecting 
   wrong-password lockout therefore can't tell ops room viewers apart. With the shared copy on, the relay
   tells the site each viewer's own address.
 
+## Handover messages
+
+Sites paired for handover (README, "Handover between sites") whose path is **through the ops room relay** send
+their messages over this connection. The relay passes each one to the site it is addressed to and cannot read
+it: it is encrypted with the key only those two sites hold. Sites with the **direct** path send to each other's
+`/api/handover` instead. A refused message (wrong key, too old, repeated) is written to the site's security log.
+
 ## Shared copy (less data)
 
 System tab → **Let the relay share one copy of the live picture with all its viewers** (off by default;

@@ -150,6 +150,27 @@ Network address, port and login can only be changed in the window on the radar P
 - VLC, OceanEye, snapshots and `/stream` are unchanged (full pictures), counted but never limited.
 - Connections are now kept open, so through the relay a page no longer opens a new tunnel for every request.
 
+### Handover between sites
+A track or group can be handed to the next radar site when it moves out of range. Off by default.
+- **Pairing** (System tab → Handover between sites, admin): press **Invite a site…** and give the code to the
+  other site's admin, who pastes it with **Enter a code…**. The code works once and carries the key for those
+  two sites: every handover message is encrypted with it, also through the relay. **Change…** chooses the path
+  (ops room relay, or directly on the internal network at the other site's address) and whether this site may
+  send to and take from that site. Pairings are in the security log; keys are protected by Windows.
+- **Handing over**: right-click a track → **Hand over to ▸** a site, or select it and press **Hand over…** (on the
+  web page: the track's popup). RadarLink also says so when a track nears the edge of the range heading for a
+  paired site. If the link is down the handover waits and says so; tracking carries on.
+- **Taking over**: the target shows as **expected** (orange broken circle, growing while it waits) with its name,
+  type, identity, note, course and speed. When its echo comes, RadarLink marks it with a square. Right-click it →
+  **Accept on the suggested echo**, **Accept on the echo here**, or **Reject…** with a reason. Nothing is accepted
+  by itself. The answer time is set by **Answer within** (5–120 min, also on the settings page).
+- The sending site is told the answer, keeps following the target until it leaves its own range, and then drops it.
+  Not answered in time: alarm at both sites. Dropped before an answer: the other site's expected target is withdrawn.
+- Every site shows the same **common number** (first site and its track number, e.g. `Site A T4`); the history
+  shows each handover. After acceptance both sites compare where they see the target: a large difference means a
+  site's position, north, range or clock needs checking.
+- An ops room operator signed in to a site's web page through the relay can accept for a site with nobody on duty.
+
 Desktop viewer with recording:
 ```bash
 python radarlink_viewer.py http://<IP>:8080/stream --user radar --password changeme --record radar.avi

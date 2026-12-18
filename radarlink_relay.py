@@ -21,6 +21,9 @@ the site opens the connection itself, so it needs no port forwarding, firewall r
   every viewer. The relay then sees the pictures and what viewers send (sign-ins too), and browsers see
   the relay's certificate. Every request still goes to the site, so its logins and roles still decide.
 
+* Handover between sites: a site's handover message for another site goes up its own connection and down the
+  other site's. The message is encrypted with a key only the two sites have, so the relay cannot read it.
+
 * Updates: the relay can offer a signed RadarLink update package to its sites. A site downloads it only
   when someone at the site presses the button, and checks the designer's signature itself, so the relay
   cannot change what is installed.
@@ -144,6 +147,9 @@ class SiteLink:
         self.meter = None                      # data used (radarlink_live.DataMeter)
         self._feed, self._feed_lock = None, threading.Lock()
         self._pushed = collections.OrderedDict()
+        self.on_msg = None                     # handover message from another site: on_msg(from_site_id, data)
+        self._ctl_lock = None
+        self._posts = {}                       # ref -> [event, answer]
 
     def start(self):
         if self.a.relay_on:
@@ -218,10 +224,18 @@ class SiteLink:
                 raise PermissionError(f"relay refused: {r.get('error', 'unknown reason')}")
             self.state, self.since, self.error = "connected", time.time(), ""
             self.offer = _offer(r.get("update"))
+            self._ctl_lock = lock
             while not self._stop.is_set():
                 m = read_msg(f)
                 if "update" in m:
                     self.offer = _offer(m["update"])
+                elif "posted" in m:
+                    w = self._posts.get(str(m["posted"]))
+                    if w:
+                        w[1] = m; w[0].set()
+                elif "msg" in m:
+                    if self.on_msg:
+                        threading.Thread(target=self.on_msg, args=(str(m["msg"]), m.get("data")), daemon=True).start()
                 elif "ping" in m:
                     send_msg(s, {"pong": m["ping"]}, lock)
                 elif "open" in m:
@@ -271,6 +285,22 @@ class SiteLink:
                 s.close()
             except OSError:
                 pass
+
+    def post(self, to, data, timeout=10):
+        """Send a handover message to another site through the relay. Raises ConnectionError if it was not delivered."""
+        s, lock = self._ctl, self._ctl_lock
+        if not s or self.state != "connected":
+            raise ConnectionError("not connected to the ops room relay" + (f" ({self.error})" if self.error else ""))
+        ref = secrets.token_hex(6)
+        w = self._posts[ref] = [threading.Event(), None]
+        try:
+            send_msg(s, {"post": str(to), "ref": ref, "data": data}, lock)
+            if not w[0].wait(timeout):
+                raise ConnectionError("the relay did not answer (it may be an older version)")
+            if not w[1].get("ok"):
+                raise ConnectionError(w[1].get("error") or "the relay could not deliver it")
+        finally:
+            self._posts.pop(ref, None)
 
     def push(self, mid, blob):
         """Send a live picture message to the relay once, for its shared copy. False if that failed."""
@@ -879,8 +909,10 @@ class Relay:
         try:
             s.settimeout(DEAD_S)
             while not self.stop_ev.is_set():
-                read_msg(f)                                # pongs
+                m = read_msg(f)                            # pongs, and handover messages for other sites
                 st.seen = time.time()
+                if "post" in m:
+                    self._post(st, s, m)
         except (OSError, ValueError, ssl.SSLError):
             pass
         finally:
@@ -891,6 +923,27 @@ class Relay:
                 s.close()
             except OSError:
                 pass
+
+    def _post(self, st, s, m):
+        """Pass a handover message to the site it is for (it is encrypted for that site only)."""
+        to, ref, data = str(m.get("post")), str(m.get("ref", ""))[:20], m.get("data")
+        dest = next((x for x in self.sites.values() if x.ctl and x.info.get("site_id") == to and x.rec.get("enabled", True)), None)
+        ok, err = False, ""
+        if not isinstance(data, str) or len(data) > 3200:
+            err = "message too long"
+        elif not dest:
+            err = "that site is not connected to the relay now"
+        else:
+            try:
+                send_msg(dest.ctl, {"msg": st.info.get("site_id", ""), "data": data}, dest.lock)
+                ok = True
+                st.posts = getattr(st, "posts", 0) + 1
+            except OSError:
+                err = "that site's connection was lost"
+        try:
+            send_msg(s, {"posted": ref, "ok": ok, "error": err}, st.lock)
+        except OSError:
+            pass
 
     def _pinger(self):
         while not self.stop_ev.wait(PING_S):

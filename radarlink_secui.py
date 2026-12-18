@@ -12,9 +12,10 @@ from radarlink_basic import APP
 
 # settings whose change is written to the security log when saved in the window
 WATCH = ("auth", "https_on", "basic_on", "op_pin", "rec_encrypt", "login_idle_min", "login_max_h", "host", "port",
-         "relay_on", "relay_host", "relay_share", "link_max", "data_limit_gb", "oe_on", "control_on", "ai_on",
+         "relay_on", "relay_host", "relay_share", "link_max", "data_limit_gb", "ho_on", "ho_url", "oe_on", "control_on", "ai_on",
          "rec_on", "rec_dir")
 SECRET_NAMES = {"relay_key": "relay site key", "control_password": "control password", "rec_key": "recording keys"}
+LOST_NAMES = dict(SECRET_NAMES, ho_sites="handover keys (pair those sites again, System tab)")
 
 
 class SecUI:
@@ -69,7 +70,7 @@ class SecUI:
         if not self.v["https_on"].get():
             w.append("⚠ HTTPS is off: pictures and passwords cross the network unencrypted.")
         if self.lost_keys:
-            w.append("⚠ Enter again (settings came from another PC): " + ", ".join(SECRET_NAMES[k] for k in self.lost_keys) + ".")
+            w.append("⚠ Enter again (settings came from another PC): " + ", ".join(LOST_NAMES[k] for k in self.lost_keys) + ".")
         return w
 
     def show_sec(self):

@@ -264,7 +264,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')setMode(null);});
 function picXY(e){const r=$('v').getBoundingClientRect();return [(e.clientX-r.left)*G.width/r.width,(e.clientY-r.top)*G.height/r.height];}
 function tracks(){$('tadd').style.display=$('rng').style.display=O.operator?'':'none';$('mark').textContent=O.operator?'Mark':'Labels';
  if(!G)return;$('rng').textContent='Range '+G.range_nm+' NM';$('rng').classList.toggle('on',!!O.held);
- drawMarks($('tk'),O.tracks,O.marks,labF()||O.label_fields||MK.def,G.width,G.height,pick);drawSugg($('ts'),(O.ai||{}).suggestions,G.width,suggest);if(MODE)drawShape();
+ drawMarks($('tk'),O.tracks,O.marks,labF()||O.label_fields||MK.def,G.width,G.height,pick);drawSugg($('ts'),(O.ai||{}).suggestions,G.width,suggest);drawHo($('ts'),O.handover,G.width,hoPick);if(MODE)drawShape();
  alarms();ttable();}
 const sttx=t=>t.state!=='tracking'?t.state.toUpperCase():t.quality||t.state;
 // range entered by the operator when the radar does not send it
@@ -283,7 +283,7 @@ function alarms(){const all=O.alarms||[],A=all.filter(a=>!SHUT.has(a.id)),box=$(
  box.classList.toggle('on',A.length>0);box.classList.toggle('quiet',A.every(a=>a.acked||!a.active));
  const held=A.filter(a=>a.kind==='check');
  for(const a of A){if(a.kind==='check'&&a!==held[0])continue;const d=document.createElement('div');const sp=document.createElement('span');
-  sp.textContent=a.kind==='check'?'⚠ '+a.text+'. '+held.length+(held.length>1?' tracks':' track')+' held - '+a.age_s+' s ago':'⚠ '+a.name+' ('+a.track+'): '+a.text+(a.active?'':a.kind==='zone'?' - over':' - recovered')+(a.acked?' [silenced]':'')+' - '+a.age_s+' s ago';d.appendChild(sp);
+  sp.textContent=a.kind==='handover'?'⚠ '+a.text+(a.acked?' [silenced]':'')+' - '+a.age_s+' s ago':a.kind==='check'?'⚠ '+a.text+'. '+held.length+(held.length>1?' tracks':' track')+' held - '+a.age_s+' s ago':'⚠ '+a.name+' ('+a.track+'): '+a.text+(a.active?'':a.kind==='zone'?' - over':' - recovered')+(a.acked?' [silenced]':'')+' - '+a.age_s+' s ago';d.appendChild(sp);
   const t=(O.tracks||[]).concat((O.marks||{}).groups||[]).find(x=>x.id===a.track);
   if(O.operator&&t&&t.state==='check'){const x=document.createElement('button');x.textContent='Check range';
    x.onclick=e=>$('rng').onclick(e);d.appendChild(x);}
@@ -427,6 +427,8 @@ brightness &ge; <input type="number" id="trk_min_val" min="0" max="255">
 <div class="row"><label>AI suggestions</label><label style="min-width:0"><input type="checkbox" id="ai_on"> on</label>
 shown when at least <input type="number" id="ai_min_sure" min="0" max="100" step="5"> % sure
 <span class="note">only an AI approved at the radar PC runs (AI tab)</span></div>
+<div class="row"><label>Handover</label>answer within <input type="number" id="ho_wait_min" min="5" max="120" step="1" style="width:70px"> min
+<span class="note">targets handed over by another site. Sites are paired at the radar PC (System tab)</span></div>
 <div class="row"><label>OceanEye</label><label style="min-width:0"><input type="checkbox" id="alarms_to_oceaneye"> send track alarms to OceanEye</label></div>
 <div class="row"><label></label><button class="p" id="apply_trk">Apply tracking settings</button></div>
 
@@ -504,7 +506,7 @@ async function datause(){try{const r=await fetch(location.origin+'/api/link');co
  $('datause').textContent=k.today_mb+' MB today, '+(k.month_mb/1000).toFixed(2)+' GB this month'+
  (k.cap!==k.link_max?' - picture now lowered to '+k.cap_name+(k.why?' ('+k.why+')':''):'');}catch(e){}}
 datause();setInterval(datause,15000);
-$('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','trk_coast_s','trk_trail_min','alarms_to_oceaneye','ai_on','ai_min_sure']);
+$('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','trk_coast_s','trk_trail_min','alarms_to_oceaneye','ai_on','ai_min_sure','ho_wait_min']);
 $('apply_rec').onclick=()=>send(['rec_on','rec_interval','rec_max_gb']);
 async function recst(){try{const r=await fetch(location.origin+'/api/rec/status');const s=await r.json();
  $('recst').textContent=s.count+' pictures, '+(s.bytes/1073741824).toFixed(2)+' GB used ('+s.used_pct+'%)'+
