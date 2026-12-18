@@ -26,6 +26,7 @@ IDENTITIES = {"unknown": "Unknown", "friendly": "Friendly", "neutral": "Neutral"
 TYPE_SHORT = {"merchant": "MER", "fishing": "FSH", "naval": "NAV", "small": "SML"}
 COLOURS = {"unknown": "#f2f2f2", "friendly": "#4aa8ff", "neutral": "#56e06a", "suspect": "#ffd84a", "hostile": "#ff5a5a"}
 ALARM_COLOUR, DANGER_COLOUR, GROUP_DASH, PLACE_COLOUR, ZONE_COLOUR = "#ffa31a", "#ff2020", 8, "#c8c8c8", "#ff8ad8"
+AI_COLOUR = "#4ff0e8"            # AI suggestions: broken square, not yet a track
 LABEL_DEFAULT = ["name", "type", "speed", "course"]
 LABEL_FIELDS = {"name": "Name", "type": "Type", "speed": "Speed", "course": "Course", "dist": "Distance", "cpa": "CPA"}
 MAX_GROUPS, MAX_PLACES, MAX_ZONES, MAX_POINTS = 20, 100, 20, 60
@@ -755,6 +756,26 @@ def draw_marks(img, tracks, marks, fields, before=None):
             cv2.line(img, (int(x), int(y)), (int(min(max(x, a), a + lw)), int(min(max(y, b), b + lh * len(lines)))), col, 1, cv2.LINE_AA)
         for k, line in enumerate(lines):
             text(line, a, b + lh * (k + 1) - 3 * s, col)
+    return img
+
+
+def draw_suggestions(img, sugg):
+    """AI suggestions: a broken square and how sure the AI is. They are not tracks until an operator accepts them."""
+    if not sugg:
+        return img
+    h, w = img.shape[:2]
+    s = max(w, h) / 800.0
+    col, th = bgr(AI_COLOUR), max(1, int(round(1.4 * s)))
+    placed = []
+    for a in sorted(sugg, key=lambda d: -d["sure"]):
+        hw, hh = a["w"] / 2 + 3 * s, a["h"] / 2 + 3 * s
+        _dashed(img, [(a["x"] - hw, a["y"] - hh), (a["x"] + hw, a["y"] - hh), (a["x"] + hw, a["y"] + hh), (a["x"] - hw, a["y"] + hh)], col, th, 4 * s, 3 * s)
+        p = (int(a["x"] - hw), int(a["y"] + hh + 13 * s))
+        if any(abs(q[0] - p[0]) < 40 * s and abs(q[1] - p[1]) < 14 * s for q in placed):     # text only where it has room
+            continue
+        placed.append(p)
+        cv2.putText(img, f"AI {a['sure']}%", p, cv2.FONT_HERSHEY_SIMPLEX, 0.4 * s, (0, 0, 0), max(1, int(s)) + 2, cv2.LINE_AA)
+        cv2.putText(img, f"AI {a['sure']}%", p, cv2.FONT_HERSHEY_SIMPLEX, 0.4 * s, col, max(1, int(s)), cv2.LINE_AA)
     return img
 
 

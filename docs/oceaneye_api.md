@@ -108,8 +108,11 @@ OceanEye draws its own.
                "oldest": 1797027189.8, "newest": 1797068659.8, "covers_days": 35.2, "error": ""},
  "disk": {"free_gb": 120.5, "total_gb": 250.0},
  "program": {"state": "ok", "version": "2.0.0", "error": null, "changed": 0, "checked": 1797068600.2},
- "viewers": 2, "tracks": {"count": 3, "groups": 1, "alarms_active": 1}}
+ "viewers": 2, "tracks": {"count": 3, "groups": 1, "alarms_active": 1,
+                          "ai": {"state": "running", "name": "Harbour detector", "version": "0.3"}}}
 ```
+
+`tracks.ai` (from 2.2.0): the AI's `state` is `off`, `missing`, `unapproved`, `error`, `waiting`, `running` or `slow`.
 
 `ok` is true when there is a live picture and the radar serial data is connected (if it is used).
 
@@ -160,6 +163,7 @@ Here `cx`, `cy` is the radar centre and `r` is the pixel radius of `range_nm`.
 | `type` | From 2.2.0: `unknown`, `merchant`, `fishing`, `naval` or `small`. Set by the operator. |
 | `identity` | From 2.2.0: `unknown`, `friendly`, `neutral`, `suspect` or `hostile`. Set by the operator. |
 | `quality` | From 2.2.0: `good`, `weak`, `estimated` (no echo at the moment, position predicted) or `lost` |
+| `ai` | From 2.2.0: `null`, or `{"name", "version", "sure"}` when the track was started from an AI suggestion |
 | `age_s` | Seconds since the echo was last seen |
 | `brg` | True bearing from the radar, in degrees |
 | `dist` | Distance from the radar, in NM |

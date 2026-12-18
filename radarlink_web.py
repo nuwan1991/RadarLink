@@ -82,7 +82,7 @@ VIEWER_BODY = f"""
 <a href="/snapshot" target="_blank">snapshot</a> &middot; {_NAV} &middot; <span id="st"></span></div>
 <div id="al"></div>
 <div id="wrap"><div id="hint"></div><div id="vp"><div id="zm"><img id="v" src="/stream?clean=1" alt="radar" draggable="false">
-<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g><g id="tk"></g><g id="tz"></g></svg></div>{wmk.VIEW_HTML[0]}
+<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g><g id="ts"></g><g id="tk"></g><g id="tz"></g></svg></div>{wmk.VIEW_HTML[0]}
 <div id="zc" class="min"><button id="tadd" title="New track: tap an echo" style="display:none">&#10010; Track</button>
 <button id="mark" title="Groups, places, guard zones and labels">Mark</button>
 <button id="rng" title="Range of the radar now" style="display:none">Range</button>
@@ -218,7 +218,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')setMode(null);});
 function picXY(e){const r=$('v').getBoundingClientRect();return [(e.clientX-r.left)*G.width/r.width,(e.clientY-r.top)*G.height/r.height];}
 function tracks(){$('tadd').style.display=$('rng').style.display=O.operator?'':'none';$('mark').textContent=O.operator?'Mark':'Labels';
  if(!G)return;$('rng').textContent='Range '+G.range_nm+' NM';$('rng').classList.toggle('on',!!O.held);
- drawMarks($('tk'),O.tracks,O.marks,labF()||O.label_fields||MK.def,G.width,G.height,pick);if(MODE)drawShape();
+ drawMarks($('tk'),O.tracks,O.marks,labF()||O.label_fields||MK.def,G.width,G.height,pick);drawSugg($('ts'),(O.ai||{}).suggestions,G.width,suggest);if(MODE)drawShape();
  alarms();ttable();}
 const sttx=t=>t.state!=='tracking'?t.state.toUpperCase():t.quality||t.state;
 // range entered by the operator when the radar does not send it
@@ -378,6 +378,9 @@ brightness &ge; <input type="number" id="trk_min_val" min="0" max="255">
 <span class="note">until then the track goes on as "estimated"</span></div>
 <div class="row"><label>Trail</label><input type="number" id="trk_trail_min" min="0" max="60" step="1"> min
 <span class="note">0 = off. Ignore areas are drawn in the RadarLink window (Overlay tab)</span></div>
+<div class="row"><label>AI suggestions</label><label style="min-width:0"><input type="checkbox" id="ai_on"> on</label>
+shown when at least <input type="number" id="ai_min_sure" min="0" max="100" step="5"> % sure
+<span class="note">only an AI approved at the radar PC runs (AI tab)</span></div>
 <div class="row"><label>OceanEye</label><label style="min-width:0"><input type="checkbox" id="alarms_to_oceaneye"> send track alarms to OceanEye</label></div>
 <div class="row"><label></label><button class="p" id="apply_trk">Apply tracking settings</button></div>
 
@@ -441,7 +444,7 @@ for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{const[f,q,s]
 $('res').onchange=()=>{if($('res').value){const[w,h]=$('res').value.split('x');setv('width',w);setv('height',h);}};
 $('apply_cap').onclick=()=>send(CAP);$('apply_ser').onclick=()=>send(SER);$('apply_ovl').onclick=()=>send(OVL);
 $('apply_site').onclick=()=>send(SITE);
-$('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','trk_coast_s','trk_trail_min','alarms_to_oceaneye']);
+$('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','trk_coast_s','trk_trail_min','alarms_to_oceaneye','ai_on','ai_min_sure']);
 $('apply_rec').onclick=()=>send(['rec_on','rec_interval','rec_max_gb']);
 async function recst(){try{const r=await fetch(location.origin+'/api/rec/status');const s=await r.json();
  $('recst').textContent=s.count+' pictures, '+(s.bytes/1073741824).toFixed(2)+' GB used ('+s.used_pct+'%)'+

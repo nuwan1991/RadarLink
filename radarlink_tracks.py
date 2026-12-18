@@ -261,6 +261,9 @@ class Tracker(rmk.Marks, threading.Thread):
             now = self.clock()
             for s in d.get("tracks", []):
                 t = {k: s.get(k) for k in ("id", "name", "note", "created", "by", "operator")}
+                if isinstance(s.get("ai"), dict):
+                    t["ai"] = {"name": _clean_text(s["ai"].get("name"), 40), "version": _clean_text(s["ai"].get("version"), 20),
+                               "sure": int(s["ai"].get("sure") or 0)}
                 for k, allowed in (("type", rmk.TYPES), ("identity", rmk.IDENTITIES)):
                     t[k] = s[k] if s.get(k) in allowed else "unknown"
                 int(t["id"][1:])
@@ -297,7 +300,7 @@ class Tracker(rmk.Marks, threading.Thread):
         if not self.path:
             return
         self.history.flush()
-        keep = ("id", "name", "note", "type", "identity", "created", "by", "operator", "e", "n", "ve", "vn", "P", "t", "seen",
+        keep = ("id", "name", "note", "type", "identity", "ai", "created", "by", "operator", "e", "n", "ve", "vn", "P", "t", "seen",
                 "fixes", "area", "trail")
         rows = []
         geom, own = self._now_geom()
@@ -361,6 +364,11 @@ class Tracker(rmk.Marks, threading.Thread):
             self._note(who, text)
             self._record(who, text, {"id": "", "name": ""})
 
+    def ai_rejected(self, sid, e, n, who, detail):
+        """An operator rejected an AI suggestion: kept in the history (useful for training)."""
+        with self.lock:
+            self._record(who, "AI suggestion rejected", {"id": sid, "name": "", "e": e, "n": n}, detail)
+
     def range_ok(self, who=""):
         """The operator says the range is right: held tracks go on."""
         with self.lock:
@@ -381,7 +389,7 @@ class Tracker(rmk.Marks, threading.Thread):
             raise ValueError("Set the radar circle and the range first")
         return frame, geom, own
 
-    def add(self, x, y, name="", note="", who="", operator=None, type="unknown", identity="unknown"):
+    def add(self, x, y, name="", note="", who="", operator=None, type="unknown", identity="unknown", ai=None):
         frame, geom, own = self._picture()
         h, w = frame.shape[:2]
         if not (0 <= x < w and 0 <= y < h):
@@ -402,12 +410,15 @@ class Tracker(rmk.Marks, threading.Thread):
             t = {"id": tid, "type": rmk.choice(type, rmk.TYPES, "Type"), "identity": rmk.choice(identity, rmk.IDENTITIES, "Identity"), "name": _clean_text(name, 24) or tid, "note": _clean_text(note, 120),
                  "created": now, "by": who or "",
                  "operator": operator}             # on duty at the radar PC when added there
+            if ai:                                 # accepted from an AI suggestion: which AI, how sure
+                t["ai"] = {"name": _clean_text(ai.get("name"), 40), "version": _clean_text(ai.get("version"), 20), "sure": int(ai.get("sure") or 0)}
             e, n = px_to_en(x, y, geom, own)
             self._fresh(t, e, n, area, now, nm_per_px(geom))
             t["trail"] = [[now, e, n]]
             self.next_no += 1
             self.tracks[tid] = t
-            self._log(who, "track added", t, f"type {t['type']}, identity {t['identity']}" + (f", note: {t['note']}" if t["note"] else ""))
+            self._log(who, "track added", t, f"type {t['type']}, identity {t['identity']}" + (f", note: {t['note']}" if t["note"] else "")
+                      + (f", suggested by AI {t['ai']['name']} {t['ai']['version']} ({t['ai']['sure']} %)" if ai else ""))
             return tid
 
     def _snap(self, frame, x, y):
@@ -902,6 +913,8 @@ class Tracker(rmk.Marks, threading.Thread):
         osp = own.get("spd") if own.get("spd") is not None else own.get("sog")
         ocr = own.get("crs") if own.get("crs") is not None else own.get("cog")
         d = {k: t.get(k) for k in ("id", "name", "note", "type", "identity", "state", "by", "operator")}
+        if "kind" not in t:
+            d["ai"] = t.get("ai")
         dt = 0.0 if t["frozen"] else min(3.0, max(0.0, now - t["t"]))
         ve, vn = t["ve"], t["vn"]
         e, n = t["e"] + ve * dt, t["n"] + vn * dt

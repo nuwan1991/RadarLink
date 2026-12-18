@@ -9,7 +9,7 @@ import radarlink_marks as rmk
 
 _CONST = "const MK=" + json.dumps({"types": rmk.TYPES, "ids": rmk.IDENTITIES, "short": rmk.TYPE_SHORT, "col": rmk.COLOURS,
                                    "fields": rmk.LABEL_FIELDS, "def": rmk.LABEL_DEFAULT, "alarm": rmk.ALARM_COLOUR,
-                                   "danger": rmk.DANGER_COLOUR, "place": rmk.PLACE_COLOUR, "zone": rmk.ZONE_COLOUR}) + ";"
+                                   "danger": rmk.DANGER_COLOUR, "ai": rmk.AI_COLOUR, "place": rmk.PLACE_COLOUR, "zone": rmk.ZONE_COLOUR}) + ";"
 
 CSS = """
 #tz{pointer-events:none}.k text{paint-order:stroke;stroke:#000;stroke-width:3px;stroke-linejoin:round}
@@ -59,6 +59,13 @@ function placeLabels(items,W,H){const out={},box=items.map(i=>[i.x-i.r,i.y-i.r,i
    if(!best||c<best[0])best=[c,k,a,b];});
   SPOT[id]=best[1];box.push([best[2],best[3],best[2]+w,best[3]+h]);out[id]=[best[2],best[3],best[1]>=6];}
  return out;}
+function drawSugg(root,S,W,click){root.replaceChildren();const k=W/(root.ownerSVGElement.getBoundingClientRect().width||W),s=Math.max(W/800,.7*k);
+ const P=[];for(const a of [...(S||[])].sort((p,q)=>q.sure-p.sure)){const g=document.createElementNS(SVG,'g');g.setAttribute('class','k');root.appendChild(g);if(click)g.onclick=ev=>click(a,ev);
+  const E=(t,o)=>{const x=document.createElementNS(SVG,t);for(const q in o)x.setAttribute(q,o[q]);g.appendChild(x);return x;};
+  E('rect',{x:a.x-a.w/2-3*s,y:a.y-a.h/2-3*s,width:a.w+6*s,height:a.h+6*s,fill:'transparent',stroke:MK.ai,'stroke-width':1.6*s,'stroke-dasharray':4*s+' '+3*s});
+  const tx=a.x-a.w/2-3*s,ty=a.y+a.h/2+3*s+Math.max(11*s,10*k),fs=Math.max(11*s,10*k);   // text only where it has room
+  if(P.some(p=>Math.abs(p[0]-tx)<3.6*fs&&Math.abs(p[1]-ty)<1.2*fs))continue;P.push([tx,ty]);
+  const t=E('text',{x:tx,y:ty,fill:MK.ai,'font-size':Math.max(11*s,10*k),'font-family':'sans-serif','font-weight':'bold'});t.textContent='AI '+a.sure+'%';}}
 function drawMarks(root,tracks,marks,F,W,H,click){root.replaceChildren();const M=marks||{},L=[],
   k=W/(root.ownerSVGElement.getBoundingClientRect().width||W),s=Math.max(W/800,.7*k),fs=Math.max(12*s,10.5*k),lh=1.17*fs;   // k: picture pixels per screen pixel, so a phone can be read
  const E=(t,a,p)=>{const x=document.createElementNS(SVG,t);for(const k in a)x.setAttribute(k,a[k]);(p||root).appendChild(x);return x;};
@@ -175,12 +182,15 @@ function pick(d,ev,what){if(MODE)return;ev.stopPropagation();
   O.operator?[['Change',()=>zoneForm(d)],[d.on?'Switch off':'Switch on',()=>tpost({action:'mark_edit',id:d.id,on:!d.on})],['Delete',del]]:[]);
  else popup(ev,[['Place',d.name],['Bearing',n(d.brg)+'\u00b0'],['Distance',n(d.dist,2)+' NM'],['Position',d.lat!=null?d.lat.toFixed(5)+', '+d.lon.toFixed(5):'-']],
   O.operator?[['Rename',()=>form('Place '+d.id,[['name','Name','text',d.name]],v=>send({action:'mark_edit',id:d.id,name:v.name}))],['Delete',del]]:[]);}
+function suggest(a,ev){if(MODE)return;ev.stopPropagation();
+ popup(ev,[['AI suggestion',a.id],['Sure',a.sure+' %'],(O.operator?'Accept it to start a track on it.':'An operator can accept it.')],
+  O.operator?[['Accept',()=>tpost({action:'ai_accept',id:a.id}).then(j=>j&&later(j.id,t=>labelForm(t,true)))],['Reject',()=>tpost({action:'ai_reject',id:a.id})]]:[]);}
 function again(t){if(t.kind)startShape(t.id,{x:t.x,y:t.y,a:t.a,b:t.b,ang:t.ang});else setMode(t.id,'Tap where '+t.name+' is now (Esc to cancel)');}
 function dropIt(t){if(confirm('Drop '+(t.kind?'group ':'track ')+t.name+'?'))tpost({action:'drop',id:t.id});}
 function tinfo(t,ev){const g=!!t.kind;
  const rows=[[g?'Group':'Track',t.id+' '+t.name],['Type',MK.types[t.type]||'-'],['Identity',MK.ids[t.identity]||'-']].concat(g?[['Targets',cntTxt(t)],['Size',n(t.long_nm,2)+' x '+n(t.wide_nm,2)+' NM'],['Tracks in it',t.tracks.join(', ')||'-']]:[],
   [['Bearing',n(t.brg)+'\u00b0'],['Distance',n(t.dist,2)+' NM'],['Speed',n(t.spd)+' kn'],['Course',n(t.crs)+'\u00b0'],['CPA'+(g?' of the edge':''),n(t.cpa,2)+' NM'],['TCPA',n(t.tcpa)+' min'],['State',sttx(t)],
-  ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.operator?opn(t.operator):t.by||'-']]);
+  ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.operator?opn(t.operator):t.by||'-']].concat(t.ai?[['Suggested by',t.ai.name+' '+t.ai.version+' ('+t.ai.sure+' %)']]:[]));
  popup(ev,rows,O.operator?[['Label',()=>labelForm(t)],[g?'Move / resize':'Re-click',()=>again(t)]].concat(t.state!=='tracking'?[['Confirm',()=>tpost({action:'confirm',id:t.id})]]:[],
   [['History',()=>{location.href='/api/history.csv?id='+t.id;}],['Drop',()=>dropIt(t)]]):[]);}
 function ttable(){const g=(O.marks||{}).groups||[],T=O.tracks||[],used=new Set(),rows=[];

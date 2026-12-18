@@ -137,6 +137,7 @@ def health(a, g, hub, stats, rec):
             "program": rrelease.summary(rrelease.LAST_CHECK) if rrelease.LAST_CHECK else None,
             "viewers": stats.get("clients", 0),
             "tracks": {"count": len(trk.tracks) if trk else 0, "groups": len(trk.groups) if trk else 0,
+                       "ai": {k: v for k, v in g.ai.status().items() if k in ("state", "name", "version")} if getattr(g, "ai", None) else None,
                        "alarms_active": sum(1 for x in alarms if x["active"])}}
 
 

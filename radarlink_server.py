@@ -47,6 +47,7 @@ import radarlink_relay as rrel
 import radarlink_release as rrelease
 import radarlink_serial as rser
 import radarlink_tls as rtls
+import radarlink_ai as rai
 import radarlink_marks as rmk
 import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
@@ -91,6 +92,7 @@ class Grabber(threading.Thread):
         self.hub = None            # SerialHub, for overlay burn-in and RSD
         self.tracker = None        # manual tracks (radarlink_tracks.Tracker)
         self.spots = {}            # where the labels were on the last picture
+        self.ai = None             # the replaceable AI (radarlink_ai.Runner)
         self.stop_event = threading.Event()
         self.reopen_event = threading.Event()   # set to re-open the device with new settings
 
@@ -160,6 +162,30 @@ class Grabber(threading.Thread):
             return {"groups": [], "places": [], "zones": []}
         own = self.hub.state.snapshot_targets()[1] if self.hub else {}
         return self.tracker.marks_out(own=own, site=(self.a.site_lat, self.a.site_lon), trail=trail)
+
+    def ai_out(self, geom=None):
+        """State of the AI and its suggestions on the picture now."""
+        if not self.ai:
+            return {"state": "off", "text": "", "suggestions": []}
+        own = self.hub.state.snapshot_targets()[1] if self.hub else {}
+        geom = geom or (self.geometry() if self.out_size[0] else None)
+        return dict(self.ai.status(), suggestions=self.ai.shown(geom, own, self.track_list(trail=False)) if geom and self.a.ai_on else [])
+
+    def ai_accept(self, sid, who, operator=None):
+        """The operator accepts an AI suggestion: a normal track starts on it. Returns the track id."""
+        s, info = self.ai.take(sid)
+        own = self.hub.state.snapshot_targets()[1] if self.hub else {}
+        x, y = rtrk.en_to_px(s["e"], s["n"], self.geometry(), own)
+        try:
+            return self.tracker.add(x, y, who=who, operator=operator, ai=info)
+        except ValueError:
+            with self.ai.lock:                               # still there for another try
+                self.ai.suggestions[sid] = s
+            raise
+
+    def ai_reject(self, sid, who):
+        s, info = self.ai.reject(sid)
+        self.tracker.ai_rejected(sid, s["e"], s["n"], who, f"AI {info['name']} {info['version']} ({info['sure']} %)")
 
     def palette(self, frame):
         """Palette for the PNG picture; learned from the picture when empty (first use / re-learn)."""
@@ -293,6 +319,7 @@ SPEC = {
     "trk_min_sat": (int, 0, 255, "live"), "trk_min_val": (int, 0, 255, "live"),
     "trk_max_kn": (float, 5, 200, "live"), "trk_coast_s": (float, 5, 120, "live"),
     "trk_trail_min": (float, 0, 60, "live"), "ignore_areas": (list, rtrk.validate_areas, None, "live"), "label_fields": (list, rmk.validate_fields, None, "live"),
+    "ai_on": (bool, None, None, "live"), "ai_min_sure": (int, 0, 100, "live"),
     "alarms_to_oceaneye": (bool, None, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
@@ -311,7 +338,7 @@ DEFAULTS = {
     "tz_offset_h": 5.5, "tz_label": "SLST",
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": None,
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
-    "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "alarms_to_oceaneye": False, "tracks_path": None,
+    "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "ai_on": False, "ai_min_sure": 50, "ai_approved": {}, "ai_dir": None, "alarms_to_oceaneye": False, "tracks_path": None,
     "oe_on": True, "oe_keys": [], "site_id": None,
     "users": [], "https_on": False, "cert_path": None, "key_path": None,
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
@@ -352,6 +379,10 @@ def init_args(a):
         a.label_fields = list(rmk.LABEL_DEFAULT)
     if not a.rec_dir:
         a.rec_dir = os.path.join(HERE, "recordings")
+    if not a.ai_dir:
+        a.ai_dir = rai.ai_folder(HERE)
+    if not isinstance(a.ai_approved, dict):
+        a.ai_approved = {}
     if not a.tracks_path:
         a.tracks_path = os.path.join(HERE, "tracks.json")
     if not a.site_id:
@@ -391,7 +422,7 @@ def current_settings(a):
             "png_on": bool(a.png_on), "png_colours": a.png_colours, "png_palette": a.png_palette,
             "rec_on": bool(a.rec_on), "rec_interval": a.rec_interval, "rec_max_gb": a.rec_max_gb,
             "trk_min_sat": a.trk_min_sat, "trk_min_val": a.trk_min_val, "trk_max_kn": a.trk_max_kn,
-            "trk_coast_s": a.trk_coast_s, "trk_trail_min": a.trk_trail_min, "ignore_areas": a.ignore_areas, "label_fields": a.label_fields,
+            "trk_coast_s": a.trk_coast_s, "trk_trail_min": a.trk_trail_min, "ignore_areas": a.ignore_areas, "label_fields": a.label_fields, "ai_on": a.ai_on, "ai_min_sure": a.ai_min_sure,
             "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
@@ -657,6 +688,10 @@ def make_handler(grabber, args, stats):
                     tid = trk.add(num("x"), num("y"), data.get("name", ""), data.get("note", ""), who,
                                   type=data.get("type"), identity=data.get("identity"))
                     self.send_json({"ok": True, "id": tid}); return
+                if act == "ai_accept":
+                    self.send_json({"ok": True, "id": grabber.ai_accept(str(data.get("id")), who)}); return
+                if act == "ai_reject":
+                    grabber.ai_reject(str(data.get("id")), who); self.send_json({"ok": True}); return
                 if act == "group":
                     label = {k: data[k] for k in ("name", "note", "type", "identity", "count") if data.get(k) is not None}
                     gid = trk.group_add(num("x"), num("y"), num("a"), num("b"), num("ang"), data.get("kind", "moving"), who, **label)
@@ -784,7 +819,7 @@ def make_handler(grabber, args, stats):
                 tracks, alarms = trk.snapshot(geom if w else None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
                 marks = grabber.marks()
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
-                                "held": bool(trk and trk.held), "marks": self.marks_out(marks), "label_fields": args.label_fields,
+                                "held": bool(trk and trk.held), "marks": self.marks_out(marks), "ai": grabber.ai_out(geom if w else None), "label_fields": args.label_fields,
                                 "png": bool(args.png_on), "tracks": self.tracks_out(tracks), "alarms": alarms,
                                 "duty": self.duty(), "login": bool(args.users),
                                 "operator": self.operator(), "user": self.who["name"],
@@ -1120,6 +1155,7 @@ def _setup(a):
     rec = rrec.Recorder(g, a, a.rec_dir)
     trk = rtrk.Tracker(g, a, a.tracks_path)
     g.tracker = trk
+    g.ai = rai.Runner(g, a, a.ai_dir)
     stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam, "recorder": rec,
              "tracker": trk, "started": time.time(), "oe_usage": roe.Usage()}
     srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
@@ -1130,12 +1166,13 @@ def _setup(a):
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
         stats["cert"] = rtls.cert_info(a.cert_path)
     srv.radar_hub, srv.radar_control, srv.radar_vcam, srv.radar_recorder = hub, ctl, cam, rec
-    srv.radar_tracker = trk
+    srv.radar_tracker, srv.radar_ai = trk, g.ai
     link = rrel.SiteLink(a, a.port)                      # outward connection to the ops room relay (if on)
     stats["relay"] = srv.radar_relay = link
     g.start()
     rec.start()
     trk.start()
+    g.ai.start()
     link.start()
     if a.vcam_on:
         cam.start_cam()
@@ -1155,7 +1192,7 @@ def stop_server(g, srv):
     g.stop()
     for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
                  getattr(srv, "radar_vcam", None), getattr(srv, "radar_recorder", None),
-                 getattr(srv, "radar_tracker", None), getattr(srv, "radar_relay", None)):
+                 getattr(srv, "radar_tracker", None), getattr(srv, "radar_relay", None), getattr(srv, "radar_ai", None)):
         if part:
             part.stop() if hasattr(part, "stop") else part.close()
     srv.shutdown()

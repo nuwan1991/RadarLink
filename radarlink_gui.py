@@ -27,6 +27,7 @@ import radarlink_serial as rser
 import radarlink_splash as rsplash
 import radarlink_marks as rmk
 import radarlink_marksui as rmarksui
+import radarlink_aiui as raiui
 import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 
@@ -49,7 +50,7 @@ DEFAULTS = {
     "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
     "burn_overlay": False, "burn_boxes": False,
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
-    "alarms_to_oceaneye": False, "oe_on": True,
+    "alarms_to_oceaneye": False, "oe_on": True, "ai_on": False, "ai_min_sure": 50,
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "control_on": False, "control_port": "", "control_baud": 9600, "control_bytesize": 8,
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
@@ -125,7 +126,7 @@ def alarm_beep():
         pass
 
 
-class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
+class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, tk.Tk):
     def __init__(self):
         super().__init__()
         gc.disable()                                          # done in tick(), see clean_up()
@@ -157,6 +158,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
         self.lists = {k: list(cfg.get(k) or []) for k in LISTS}
         self.panel_open = bool(cfg.get("panel_open", True))
         self.site_id = cfg.get("site_id") or roe.new_site_id()      # fixed identity of this site for OceanEye
+        self.ai_appr = cfg.get("ai_approved") if isinstance(cfg.get("ai_approved"), dict) else {}   # set only here, by an admin
         self.zoom, self.view_c, self.view = 1.0, None, None   # preview zoom (1 = whole picture), centre, mapping
         self.loading["settings"] = True
         self.splash.pump()
@@ -235,6 +237,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
         cfg.update({k: list(v) for k, v in self.lists.items()})
         cfg["panel_open"] = self.panel_open
         cfg["site_id"] = self.site_id
+        cfg["ai_approved"] = dict(self.ai_appr)
         return cfg
 
     def save_cfg(self, quiet=False):
@@ -269,6 +272,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
         a.png_palette = list(c["png_palette"])
         a.oe_keys = list(c["oe_keys"])
         a.site_id = self.site_id
+        a.ai_approved = dict(self.ai_appr)
         a.config_path = CONFIG
         a.users = list(c["users"]) if c["auth"] else []
         a.user = None
@@ -336,7 +340,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
 
         nb = ttk.Notebook(left); nb.pack(fill="both", expand=True)
         for part in (self.build_capture, self.build_stream, self.build_recording, self.build_network,
-                     self.build_system, self.build_serial, self.build_overlay, self.build_oceaneye, self.build_control):
+                     self.build_system, self.build_serial, self.build_overlay, self.build_ai, self.build_oceaneye, self.build_control):
             part(nb, cfg)
             self.splash.pump()                                # keeps the opening screen moving
         self.build_about(nb)
@@ -614,6 +618,11 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
         pt = self.canvas_to_picture(e.x, e.y)
         m = tk.Menu(self, tearoff=0)
         t = self.trk_near(e.x, e.y)
+        sugg = None if t else self.ai_near(e.x, e.y)
+        if sugg:
+            self.ai_menu(m, sugg)
+            m.tk_popup(e.x_root, e.y_root)
+            return
         mark = None if t else self.mark_near(e.x, e.y)
         if mark:
             self.add_mark_menu(m, mark)
@@ -1970,6 +1979,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
         self.show_rec()
         self.show_tracks()
         self.show_range()
+        self.show_ai()
         ok = False
         if time.time() - getattr(self, "_oe_t", 0) > 3:
             self._oe_t = time.time(); self.show_relay(); self.show_offer()
@@ -1998,6 +2008,10 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, tk.Tk):
                     tl, marks = g.track_list(), g.marks()
                     if tl or any(marks.values()):
                         frame = rmk.draw_marks(frame.copy(), tl, marks, g.a.label_fields, self.spots)
+                if self.preview_overlay.get() and g.ai and g.a.ai_on:
+                    sugg = g.ai_out()["suggestions"]
+                    if sugg:
+                        frame = rmk.draw_suggestions(frame.copy(), sugg)
                 if g.tracker:
                     frame = self.draw_admin_areas(frame)
                 self.draw(frame, self.fs_compose(ok) if self.full else None)
@@ -2070,7 +2084,10 @@ def uninstall_dialog():
     messagebox.showinfo(APP, "RadarLink has been removed.")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "--ai-example" in sys.argv[1:]:
+    import radarlink_ai
+    radarlink_ai.example_main()                         # the example AI program (see radarlink_ai); nothing else
+elif __name__ == "__main__":
     print(f"{about.CREDIT}  v{about.VERSION}\n{about.COPYRIGHT_ASCII}")
     if "--check-files" in sys.argv[1:] or "--install-update" in sys.argv[1:]:
         rrelease.helper_main(sys.argv[1:])            # short-lived helper process (see radarlink_release)

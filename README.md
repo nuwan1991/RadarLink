@@ -80,6 +80,13 @@ Type and identity are set by the operator; RadarLink never guesses them. The sym
 circle blue = friendly, square green = neutral, triangle yellow = suspect, diamond red = hostile, four-leaf white = unknown.
 An amber ring means an alarm, a red ring a dangerous CPA. On the web, changes need a signed-in operator.
 
+### AI suggestions
+An AI made separately can be put in the `ai` folder beside RadarLink and replaced without a RadarLink update
+(a model file or an own program; see [docs/ai_guide.md](docs/ai_guide.md)). It is off until an admin approves it in
+the **AI** tab, and stops again when any of its files change. It only suggests targets (dashed square, "AI 82%"):
+right-click or tap to **Accept** (a normal track starts) or **Reject**. Tracking never depends on it. The AI tab can
+also test an AI on recorded pictures and export training data.
+
 ### Tracks and the range
 RadarLink must know the radar's present range. With the radar's serial data (RSD) it follows by itself. Otherwise
 press **Range** below the picture (or on the web page, as operator) after each change on the radar. If the picture
