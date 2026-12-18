@@ -16,6 +16,10 @@ the site opens the connection itself, so it needs no port forwarding, firewall r
   learned on the first connection, and any later change is refused.
 * Everything a viewer sends is passed to the site unchanged. Site login, roles, HTTPS and OceanEye keys
   all work exactly as on the internal network.
+* Shared copy (a setting at each site, off until the site's admin allows it): the relay opens the viewers'
+  connections for that site, so the live picture crosses the site's link once and is given from here to
+  every viewer. The relay then sees the pictures and what viewers send (sign-ins too), and browsers see
+  the relay's certificate. Every request still goes to the site, so its logins and roles still decide.
 
 * Updates: the relay can offer a signed RadarLink update package to its sites. A site downloads it only
   when someone at the site presses the button, and checks the designer's signature itself, so the relay
@@ -24,7 +28,7 @@ the site opens the connection itself, so it needs no port forwarding, firewall r
 Run the relay window:   python radarlink_relay.py
 Run it without window:  python radarlink_relay.py --nogui
 """
-import argparse, hashlib, hmac, json, os, secrets, shutil, socket, ssl, sys, threading, time
+import argparse, collections, hashlib, hmac, http.client, json, os, secrets, shutil, socket, ssl, sys, threading, time
 
 import radarlink_about as about
 import radarlink_release as rrel
@@ -38,6 +42,11 @@ PING_S, DEAD_S = 20, 65
 PAIR_TIMEOUT_S = 15
 MAX_TUNNELS = 64
 MAX_LINE = 4096
+CACHE_BYTES = 48 << 20                 # shared live pictures kept per site
+BLOB_WAIT_S = 4
+HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te",
+       "trailer", "transfer-encoding", "upgrade", "x-forwarded-for", "x-forwarded-proto", "x-rl-share",
+       "x-rl-missing", "x-rl-blobs"}
 HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 
 
@@ -130,6 +139,11 @@ class SiteLink:
         self._ctl = None
         self.lock = threading.Lock()
         self.offer = None                      # update offered by the relay: {version, sha256, size}
+        self.local_host = None                 # where the relay's viewers come in (set by the server)
+        self.http_port = None                  # for the shared copy: plain HTTP, only from this PC
+        self.meter = None                      # data used (radarlink_live.DataMeter)
+        self._feed, self._feed_lock = None, threading.Lock()
+        self._pushed = collections.OrderedDict()
 
     def start(self):
         if self.a.relay_on:
@@ -147,7 +161,7 @@ class SiteLink:
 
     def status(self):
         a = self.a
-        return {"on": bool(a.relay_on), "relay": f"{a.relay_host}:{a.relay_port}" if a.relay_host else "",
+        return {"on": bool(a.relay_on), "shared": bool(self.http_port), "relay": f"{a.relay_host}:{a.relay_port}" if a.relay_host else "",
                 "state": self.state, "error": self.error, "since": self.since, "tunnels": self.tunnels,
                 "connections": self.total, "mb_out": round(self.bytes[1] / 1e6, 1),
                 "mb_in": round(self.bytes[0] / 1e6, 1), "fingerprint": a.relay_fp or "",
@@ -194,8 +208,9 @@ class SiteLink:
         self._ctl = s
         lock = threading.Lock()
         try:
+            self.forget()
             send_msg(s, {"hello": PROTO, "v": PROTO_VERSION, "key": a.relay_key, "site_id": a.site_id,
-                         "name": a.site_name, "app": about.VERSION}, lock)
+                         "name": a.site_name, "app": about.VERSION, "share": bool(self.http_port)}, lock)
             f = s.makefile("rb")
             s.settimeout(DEAD_S)
             r = read_msg(f)
@@ -212,7 +227,7 @@ class SiteLink:
                 elif "open" in m:
                     if self.tunnels >= MAX_TUNNELS:
                         continue
-                    threading.Thread(target=self.tunnel, args=(str(m["open"]),), daemon=True).start()
+                    threading.Thread(target=self.tunnel, args=(str(m["open"]), bool(m.get("http"))), daemon=True).start()
         finally:
             self._ctl = None
             try:
@@ -257,13 +272,60 @@ class SiteLink:
             except OSError:
                 pass
 
-    def tunnel(self, token):
+    def push(self, mid, blob):
+        """Send a live picture message to the relay once, for its shared copy. False if that failed."""
+        with self._feed_lock:
+            if mid in self._pushed:
+                return True
+            for attempt in (1, 2):
+                try:
+                    if self._feed is None:
+                        s = self._connect()
+                        s.settimeout(20)
+                        send_msg(s, {"feed": 1, "key": self.a.relay_key})
+                        self._feed = s
+                        self._pushed.clear()
+                    self._feed.sendall((json.dumps({"id": mid, "size": len(blob)}) + "\n").encode() + blob)
+                    break
+                except (OSError, ValueError, PermissionError, ssl.SSLError):
+                    self._close_feed()
+                    if attempt == 2:
+                        return False
+            self._pushed[mid] = True
+            while len(self._pushed) > 3000:
+                self._pushed.popitem(last=False)
+            with self.lock:
+                self.bytes[1] += len(blob)
+            if self.meter:
+                self.meter.add(len(blob))
+            return True
+
+    def forget(self):
+        """The relay may have lost its copies (restart): send them again when asked."""
+        with self._feed_lock:
+            self._pushed.clear()
+            self._close_feed()
+
+    def _close_feed(self):
+        f, self._feed = self._feed, None
+        if f:
+            try:
+                f.close()
+            except OSError:
+                pass
+
+    def tunnel(self, token, http=False):
         a = self.a
         with self.lock:
             self.tunnels += 1; self.total += 1
         try:
             host = a.host if a.host not in ("", "0.0.0.0", "::") else "127.0.0.1"
-            local = socket.create_connection((host.strip("[]"), self.local_port), timeout=10)
+            host, port = self.local_host or host, self.local_port
+            if http:
+                if not self.http_port:
+                    return
+                host, port = "127.0.0.1", self.http_port
+            local = socket.create_connection((host.strip("[]"), port), timeout=10)
             local.settimeout(None)
             try:
                 s = self._connect()
@@ -286,6 +348,96 @@ def _offer(u):
         return None
 
 
+# ---------------------------------------------------------------- shared copy: HTTP between viewer and site
+def read_request(rf):
+    """One HTTP request from a viewer -> (method, target, [(name, value)], body), or None at the end."""
+    line = rf.readline(8193)
+    while line in (b"\r\n", b"\n"):
+        line = rf.readline(8193)
+    if not line:
+        return None
+    parts = line.decode("latin-1").split()
+    if len(parts) != 3 or not parts[2].startswith("HTTP/1.") or len(line) > 8192:
+        raise ValueError("bad request")
+    headers = []
+    while True:
+        h = rf.readline(8193)
+        if h in (b"\r\n", b"\n", b""):
+            break
+        if len(headers) > 100 or len(h) > 8192:
+            raise ValueError("headers too long")
+        k, _, x = h.decode("latin-1").partition(":")
+        headers.append((k.strip(), x.strip()))
+    low = {k.lower(): x for k, x in headers}
+    if "transfer-encoding" in low:
+        raise ValueError("chunked requests are not supported")
+    n = int(low.get("content-length") or 0)
+    if not 0 <= n <= 1 << 20:
+        raise ValueError("request too large")
+    body = rf.read(n) if n else b""
+    return parts[0], parts[1], headers, body
+
+
+def ask(site, method, target, headers, body, counter):
+    site.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+    for k, x in headers:
+        site.putheader(k, x)
+    site.endheaders(body or None)
+    counter[1] += len(body or b"")
+    return site.getresponse()
+
+
+def write_head(v, status, reason, headers):
+    out = f"HTTP/1.1 {status} {reason}\r\n" + "".join(f"{k}: {x}\r\n" for k, x in headers) + "\r\n"
+    v.sendall(out.encode("latin-1"))
+
+
+def write_simple(v, status, text):
+    body = (f"<html><body style='font-family:sans-serif'><h3>RadarLink Relay</h3><p>{text}.</p>"
+            f"<p>It reconnects by itself when its link is back.</p></body></html>").encode()
+    write_head(v, status, "Service Unavailable", [("Content-Type", "text/html; charset=utf-8"),
+                                                   ("Content-Length", str(len(body))), ("Connection", "close")])
+    v.sendall(body)
+
+
+def pass_response(v, resp, method, counter):
+    """Give the site's answer to the viewer. Returns False when the connection must close afterwards."""
+    heads = [(k, x) for k, x in resp.getheaders() if k.lower() not in HOP]
+    length = resp.getheader("Content-Length")
+    if method == "HEAD" or resp.status in (204, 304) or 100 <= resp.status < 200:
+        write_head(v, resp.status, resp.reason, heads)
+        resp.read()
+        return not resp.will_close
+    if length is not None:
+        heads = [(k, x) for k, x in heads if k.lower() != "content-length"]
+        write_head(v, resp.status, resp.reason, heads + [("Content-Length", length)])
+        left = int(length)
+        while left > 0:
+            b = resp.read(min(left, 65536))
+            if not b:
+                raise ConnectionError("site answer cut short")
+            counter[0] += len(b)
+            v.sendall(b); left -= len(b)
+        return not resp.will_close
+    if resp.chunked:
+        write_head(v, resp.status, resp.reason, heads + [("Transfer-Encoding", "chunked")])
+        while True:
+            b = resp.read1(65536)
+            if not b:
+                break
+            counter[0] += len(b)
+            v.sendall(f"{len(b):x}\r\n".encode() + b + b"\r\n")
+        v.sendall(b"0\r\n\r\n")
+        return not resp.will_close
+    write_head(v, resp.status, resp.reason, heads + [("Connection", "close")])   # a live stream
+    while True:
+        b = resp.read1(65536)
+        if not b:
+            return False
+        counter[0] += len(b)
+        v.sendall(b)
+
+
 # ---------------------------------------------------------------- relay side (ops room)
 def new_site(name, port):
     key = "rls_" + secrets.token_urlsafe(24)
@@ -303,6 +455,10 @@ class SiteState:
         self.pending = {}                       # token -> [viewer socket, event, data socket]
         self.tunnels, self.total, self.bytes = 0, 0, [0, 0]
         self.listener, self.listen_error = None, ""
+        self.share = False                      # the site allows the shared copy
+        self.cache, self.cache_bytes = collections.OrderedDict(), 0
+        self.cache_cond = threading.Condition()
+        self.served = 0                         # bytes of shared pictures given to viewers
 
 
 class Relay:
@@ -504,22 +660,130 @@ class Relay:
             self._refuse(v, f"Site '{name}' is not connected to the relay right now" if not st.ctl
                          else f"Site '{name}' is busy")
             return
-        token = secrets.token_urlsafe(18)
-        slot = [v, threading.Event(), None]
-        st.pending[token] = slot
+        if st.share:
+            self._proxy(st, v, addr); return
         try:
-            send_msg(st.ctl, {"open": token}, st.lock)
+            site = self._tunnel(st)
         except OSError:
-            st.pending.pop(token, None); self._refuse(v, f"Site '{name}' connection lost"); return
-        ok = slot[1].wait(PAIR_TIMEOUT_S)
-        st.pending.pop(token, None)
-        if not ok or not slot[2]:
+            self._refuse(v, f"Site '{name}' connection lost"); return
+        if not site:
             self._refuse(v, f"Site '{name}' did not answer in time"); return
         st.tunnels += 1; st.total += 1
         try:
-            pipe(v, slot[2], st.bytes)
+            pipe(v, site, st.bytes)
         finally:
             st.tunnels -= 1
+
+    def _tunnel(self, st, http=False):
+        """Ask the site for a new connection; returns it, or None if the site did not answer in time."""
+        token = secrets.token_urlsafe(18)
+        slot = [None, threading.Event(), None]
+        st.pending[token] = slot
+        try:
+            send_msg(st.ctl, {"open": token, "http": True} if http else {"open": token}, st.lock)
+            ok = slot[1].wait(PAIR_TIMEOUT_S)
+        finally:
+            st.pending.pop(token, None)
+        return slot[2] if ok else None
+
+    # shared copy: the relay answers the viewers itself, asking the site for every request
+    def _proxy(self, st, v, addr):
+        ip = addr[0].removeprefix("::ffff:")
+        name = st.rec["name"]
+        site = None
+        st.tunnels += 1; st.total += 1
+        try:
+            v.settimeout(30)
+            first = v.recv(1, socket.MSG_PEEK)
+            if not first:
+                return
+            https = first[0] == 0x16
+            if https:
+                v = self.ctx.wrap_socket(v, server_side=True)
+            v.settimeout(130)
+            rf = v.makefile("rb")
+            while not self.stop_ev.is_set():
+                req = read_request(rf)
+                if req is None:
+                    return
+                method, target, headers, body = req
+                if site is None:
+                    sock = self._tunnel(st, http=True) if st.ctl else None
+                    if not sock:
+                        write_simple(v, 503, f"Site '{name}' did not answer in time"); return
+                    sock.settimeout(130)
+                    site = http.client.HTTPConnection("site", timeout=130)
+                    site.sock = sock
+                live = target.split("?")[0] == "/live"
+                hdrs = [(k, x) for k, x in headers if k.lower() not in HOP]
+                hdrs += [("X-Forwarded-For", ip), ("X-Forwarded-Proto", "https" if https else "http")]
+                resp = ask(site, method, target, hdrs + ([("X-RL-Share", "1")] if live else []), body, st.bytes)
+                ids = resp.getheader("X-RL-Blobs") if live else None
+                if ids:
+                    resp.read()
+                    parts = self._blobs(st, ids.split(","))
+                    if parts is not None:
+                        out = b"".join(parts)
+                        st.served += len(out)
+                        heads = [(k, x) for k, x in resp.getheaders() if k.lower() not in HOP | {"content-length"}]
+                        write_head(v, resp.status, resp.reason, heads + [("Content-Length", str(len(out)))])
+                        v.sendall(out)
+                        continue
+                    # the relay lost them (restart): the site sends them in full this once
+                    resp = ask(site, method, target, hdrs + [("X-RL-Missing", "1")], body, st.bytes)
+                if not pass_response(v, resp, method, st.bytes):
+                    return
+        except (OSError, ValueError, ssl.SSLError, http.client.HTTPException):
+            pass
+        finally:
+            st.tunnels -= 1
+            for s in (v, site):
+                try:
+                    if s:
+                        s.close()
+                except OSError:
+                    pass
+
+    def _blobs(self, st, ids):
+        end = time.time() + BLOB_WAIT_S
+        with st.cache_cond:
+            while True:
+                if all(i in st.cache for i in ids):
+                    return [st.cache[i] for i in ids]
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                st.cache_cond.wait(left)
+
+    def _feed(self, st, s, f):
+        """Live picture messages from the site, kept for its viewers."""
+        try:
+            s.settimeout(None)
+            while not self.stop_ev.is_set():
+                m = read_msg(f)
+                n = int(m["size"])
+                if not 0 <= n <= 16 << 20:
+                    return
+                blob = f.read(n)
+                if len(blob) != n:
+                    return
+                with st.lock:
+                    st.bytes[0] += n
+                with st.cache_cond:
+                    k = str(m["id"])[:80]
+                    if k not in st.cache:
+                        st.cache[k] = blob
+                        st.cache_bytes += n
+                    while st.cache_bytes > CACHE_BYTES and st.cache:
+                        st.cache_bytes -= len(st.cache.popitem(last=False)[1])
+                    st.cache_cond.notify_all()
+        except (OSError, ValueError, KeyError, TypeError, ssl.SSLError):
+            pass
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
 
     def _refuse(self, v, text):
         """Plain HTTP viewers get a short page; anything else (e.g. HTTPS) is just closed."""
@@ -579,6 +843,11 @@ class Relay:
             s.settimeout(None)
             slot[2] = s; slot[1].set()
             return
+        if "feed" in m:                                    # live pictures for the shared copy
+            st = self.sites.get(rec["id"]) if rec and rec.get("enabled", True) else None
+            if not st or not st.share:
+                s.close(); return
+            self._feed(st, s, f); return
         if m.get("hello") != PROTO:
             s.close(); return
         if not rec or not rec.get("enabled", True):
@@ -601,8 +870,12 @@ class Relay:
                 pass
         st.info = {k: str(m.get(k, ""))[:60] for k in ("site_id", "name", "app")}
         st.addr, st.since, st.seen = ip, time.time(), time.time()
+        st.share = bool(m.get("share"))
+        with st.cache_cond:
+            st.cache.clear(); st.cache_bytes = 0
         send_msg(s, {"ok": True, "v": PROTO_VERSION, "port": rec["port"], "update": self.offer()}, st.lock)
-        self.note(f"[{rec['name']}] connected from {ip} ({st.info.get('name')})")
+        self.note(f"[{rec['name']}] connected from {ip} ({st.info.get('name')})"
+                  + (" - shared copy allowed" if st.share else ""))
         try:
             s.settimeout(DEAD_S)
             while not self.stop_ev.is_set():
@@ -612,7 +885,7 @@ class Relay:
             pass
         finally:
             if st.ctl is s:
-                st.ctl, st.since = None, None
+                st.ctl, st.since, st.share = None, None, False
                 self.note(f"[{rec['name']}] disconnected")
             try:
                 s.close()
@@ -639,7 +912,8 @@ class Relay:
             out.append({"id": rec["id"], "name": rec["name"], "port": rec["port"], "enabled": rec.get("enabled", True),
                         "connected": bool(st and st.ctl), "since": st.since if st else None,
                         "addr": st.addr if st else "", "site": st.info if st else {},
-                        "tunnels": st.tunnels if st else 0,
+                        "tunnels": st.tunnels if st else 0, "shared": bool(st and st.share),
+                        "mb_shared": round(st.served / 1e6, 1) if st else 0,
                         "mb": round(sum(st.bytes) / 1e6, 1) if st else 0,
                         "error": st.listen_error if st else ""})
         return out

@@ -28,6 +28,7 @@ import radarlink_splash as rsplash
 import radarlink_marks as rmk
 import radarlink_marksui as rmarksui
 import radarlink_aiui as raiui
+import radarlink_live as rlive
 import radarlink_secui as rsecui
 import radarlink_security as rsec
 import radarlink_tracks as rtrk
@@ -45,6 +46,7 @@ DEFAULTS = {
     "circle_cx": 640, "circle_cy": 512, "circle_r": 500, "box_threshold": 3.0,
     "host": "0.0.0.0", "port": 8080, "auth": True, "https_on": True,          # HTTPS on for new installations
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
+    "relay_share": False, "link_max": "high", "data_limit_gb": 0.0,
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": os.path.join(HERE, "recordings"),
     "autostart": False, "verbose": False, "basic_on": True,
     "serial_on": False, "serial_port": "", "serial_baud": 38400, "nmea_port": 10110,
@@ -1103,6 +1105,10 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
         ttk.Label(t, text="Fingerprint").grid(row=r, column=0, sticky="w")
         ttk.Entry(t, width=26, textvariable=self.var("relay_fp", cfg), state="readonly").grid(row=r, column=1, sticky="w")
         ttk.Button(t, text="Forget", width=7, command=self.relay_forget).grid(row=r, column=2, sticky="w"); r += 1
+        self.check(t, r, "Let the relay share one copy of the live picture with all its viewers", "relay_share", cfg); r += 1
+        self.note(t, r, "Saves data when several ops room viewers watch this site. The relay PC can then see the "
+                        "pictures and what viewers send through it, sign-ins too, and browsers show the relay's "
+                        "certificate. Viewers still sign in to this site."); r += 1
         ttk.Button(t, text="Apply (restart)", command=self.apply).grid(row=r, column=0, sticky="w", pady=4); r += 1
         self.lbl_relay = ttk.Label(t, text="", wraplength=320, justify="left")
         self.lbl_relay.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
@@ -1110,6 +1116,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
                         "This site then needs no port forwarding or firewall change. The fingerprint is learned "
                         "on the first connection; a different relay certificate is refused until you press "
                         "Forget."); r += 1
+        r = self.build_link(t, r, cfg)
         ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8); r += 1
         ttk.Label(t, text=f"Program and updates  (version {about.VERSION})", font=("Segoe UI", 9, "bold")
                   ).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
@@ -1269,6 +1276,45 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
             else:
                 txt, col = f"{st['state'].capitalize()} {st['relay']}" + (f" - {st['error']}" if st["error"] else ""), "#a33"
         self.lbl_relay.config(text=txt, foreground=col)
+
+    def build_link(self, t, r, cfg):
+        """Link settings and data used, for viewers through the relay or from outside the local network."""
+        ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=8); r += 1
+        ttk.Label(t, text="Link and data (viewers outside this network)", font=("Segoe UI", 9, "bold")
+                  ).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        keyv = self.var("link_max", cfg)
+        shown = tk.StringVar(value=rlive.NAMES.get(keyv.get(), "High"))
+        ttk.Label(t, text="Best picture").grid(row=r, column=0, sticky="w")
+        ttk.Combobox(t, width=10, textvariable=shown, state="readonly", values=[rlive.NAMES[k] for k in rlive.LEVELS]
+                     ).grid(row=r, column=1, sticky="w", pady=1); r += 1
+        back = {v: k for k, v in rlive.NAMES.items()}
+        shown.trace_add("write", lambda *_: keyv.set(back.get(shown.get(), "high")))
+        keyv.trace_add("write", lambda *_: shown.get() != rlive.NAMES.get(keyv.get()) and shown.set(rlive.NAMES.get(keyv.get(), "High")))
+        self.row_entry(t, r, "Monthly limit (GB)", "data_limit_gb", cfg, 8); r += 1
+        ttk.Button(t, text="Apply", command=lambda: self.apply_live(("link_max", "data_limit_gb"), "Link settings")
+                   ).grid(row=r, column=0, sticky="w", pady=4); r += 1
+        self.lbl_data = ttk.Label(t, text="", wraplength=320, justify="left")
+        self.lbl_data.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
+        self.note(t, r, "Web viewers get only the changed parts of the picture. Each viewer can choose High, Medium, "
+                        "Low or Data only (tracks and labels, no picture); viewers outside this network get no "
+                        "better than the best picture set here. Limit 0 = none; from 75 % of it the picture steps "
+                        "down to Medium, from 90 % Low, from 100 % Data only. VLC and OceanEye keep the full stream."); r += 1
+        return r
+
+    def show_data(self):
+        lbl = getattr(self, "lbl_data", None)
+        meter = self.stats.get("meter") if self.g and self.stats else None
+        if not lbl:
+            return
+        if not meter:
+            lbl.config(text="Data used is shown while streaming", foreground="#555"); return
+        s = rlive.summary(self.g.a, meter)
+        txt = f"Data used: {s['today_mb']} MB today, {s['month_mb'] / 1000:.2f} GB this month"
+        if s["limit_gb"]:
+            txt += f" (limit {s['limit_gb']:g} GB)"
+        if s["cap"] != s["link_max"]:
+            txt += f" - picture lowered to {s['cap_name']}"
+        lbl.config(text=txt, foreground="#a60" if s["cap"] != s["link_max"] else "#1a7f37")
 
     # --- Recording tab
     def build_recording(self, nb, cfg):
@@ -2042,7 +2088,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, tk.Tk)
         self.show_ai()
         ok = False
         if time.time() - getattr(self, "_oe_t", 0) > 3:
-            self._oe_t = time.time(); self.show_relay(); self.show_offer()
+            self._oe_t = time.time(); self.show_relay(); self.show_offer(); self.show_data()
             if g:
                 self.show_keys()
         if g:

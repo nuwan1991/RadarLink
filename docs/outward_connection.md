@@ -41,7 +41,19 @@ Sites on the internal network don't need the relay. Viewers can keep connecting 
 - Each site has its own key. The relay keeps only a hash of it, and **Turn on/off** or **Delete** in the
   relay window stops that site straight away.
 - The relay passes traffic through unchanged. Site login, roles, HTTPS (end to end, from the viewer to the
-  site) and OceanEye keys all still apply.
+  site) and OceanEye keys all still apply. (Unless the shared copy is on, below.)
 - The outward connection can only be set in the window at the site, never from the web settings page.
 - Through the relay, the site sees all viewers as coming from its own PC (127.0.0.1). Its logs and its
-  wrong-password lockout therefore can't tell ops room viewers apart.
+  wrong-password lockout therefore can't tell ops room viewers apart. With the shared copy on, the relay
+  tells the site each viewer's own address.
+
+## Shared copy (less data)
+
+System tab → **Let the relay share one copy of the live picture with all its viewers** (off by default;
+Apply restarts). The live picture then crosses the site's link once and the relay gives it to every viewer.
+
+- The relay opens the viewers' connections for that site: **the relay PC sees the pictures and everything
+  viewers send through it, sign-ins too**. Browsers see the relay's certificate instead of the site's.
+- Every request still goes to the site, so its logins, roles and time limits still decide.
+- If the relay restarts, the site sends the pictures again by itself.
+- VLC, OceanEye and snapshots still pass to the site as before (each viewer its own copy).

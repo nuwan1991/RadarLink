@@ -28,7 +28,7 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
                      POST {action: add|move|edit|confirm|drop|silence, ...} - logged-in operators only
   /api/targets, /api/nmea, /nmea/raw   radar serial data (radarlink_serial.py)
 """
-import argparse, datetime, json, os, socket, ssl, sys, threading, time
+import argparse, datetime, ipaddress, json, os, socket, ssl, sys, threading, time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -37,6 +37,7 @@ import numpy as np
 
 import radarlink_about as about
 import radarlink_accounts as racc
+import radarlink_live as rlive
 import radarlink_control as rctl
 import radarlink_oceaneye as roe
 import radarlink_operators as rops
@@ -322,6 +323,7 @@ SPEC = {
     "trk_trail_min": (float, 0, 60, "live"), "ignore_areas": (list, rtrk.validate_areas, None, "live"), "label_fields": (list, rmk.validate_fields, None, "live"),
     "ai_on": (bool, None, None, "live"), "ai_min_sure": (int, 0, 100, "live"),
     "login_idle_min": (int, 5, 1440, "live"), "login_max_h": (int, 1, 168, "live"),
+    "link_max": (str, rlive.LEVELS, None, "live"), "data_limit_gb": (float, 0, 100000, "live"),
     "alarms_to_oceaneye": (bool, None, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
@@ -345,6 +347,7 @@ DEFAULTS = {
     "users": [], "https_on": False, "cert_path": None, "key_path": None,
     "login_idle_min": 30, "login_max_h": 12, "rec_encrypt": False, "rec_keys": [], "op_pin": False,
     "relay_on": False, "relay_host": "", "relay_port": 8700, "relay_key": "", "relay_fp": "",
+    "relay_share": False, "link_max": "high", "data_limit_gb": 0.0,
     # virtual camera (window only)
     "vcam_on": False, "vcam_source": "full", "vcam_fps": 10.0,
     # remote control (window only, never changed from the web)
@@ -427,6 +430,7 @@ def current_settings(a):
             "trk_min_sat": a.trk_min_sat, "trk_min_val": a.trk_min_val, "trk_max_kn": a.trk_max_kn,
             "trk_coast_s": a.trk_coast_s, "trk_trail_min": a.trk_trail_min, "ignore_areas": a.ignore_areas, "label_fields": a.label_fields, "ai_on": a.ai_on, "ai_min_sure": a.ai_min_sure,
             "login_idle_min": a.login_idle_min, "login_max_h": a.login_max_h,
+            "link_max": a.link_max, "data_limit_gb": a.data_limit_gb,
             "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
@@ -556,13 +560,49 @@ def make_handler(grabber, args, stats):
         seclog.add(event, user, addr, "web sign-in" if detail == "page" else detail)
     accounts = stats.setdefault("accounts", racc.Authenticator(lambda: args.users, login_event))
     cookie = rsec.cookie_name(args.site_id)
+    meter, live = stats.get("meter"), stats.get("live")
+    live_seen = stats.setdefault("live_seen", {})            # live viewers (page id -> last seen)
+    own_nets = stats.setdefault("own_nets", local_nets())
     OPEN = {"name": "", "role": "admin", "open": True}       # login off: as before, anyone may do anything
                                                              # except tracks and remote control
 
     class H(BaseHTTPRequestHandler):
         server_version = f"RadarLink/{about.VERSION}"
+        protocol_version = "HTTP/1.1"                        # connections are kept open: through the relay a new
+                                                             # connection costs a new encrypted tunnel
         timeout = 60                                         # drop connections that stall (e.g. half-done HTTPS)
         who = OPEN
+
+        def parse_request(self):
+            self.who, self._cors, self._body = OPEN, False, b""   # nothing carries over to the next request
+            return super().parse_request()
+
+        def endless(self):
+            """For answers with no length (live streams): the connection closes when they end."""
+            self.send_header("Connection", "close")
+            self.close_connection = True
+
+        def setup(self):
+            super().setup()
+            if meter and (getattr(self.server, "via_relay", False) or is_remote(self.client_address[0], own_nets)):
+                self.rfile = rlive.Counted(self.rfile, meter.add)      # data used outside the local network
+                self.wfile = rlive.Counted(self.wfile, meter.add)
+
+        def peer(self):
+            """The viewer's address; through the relay's shared copy, the address the relay saw."""
+            if getattr(self.server, "proxied", False) and getattr(self, "headers", None):
+                xf = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+                if xf:
+                    return xf[:64]
+            return self.client_address[0]
+
+        def secure(self):
+            if getattr(self.server, "proxied", False):
+                return bool(getattr(self, "headers", None)) and self.headers.get("X-Forwarded-Proto") == "https"
+            return bool(getattr(self.server, "https", False))
+
+        def remote(self):
+            return getattr(self.server, "via_relay", False) or is_remote(self.peer(), own_nets)
 
         def handle(self):
             try:
@@ -591,9 +631,9 @@ def make_handler(grabber, args, stats):
                 self.who = user
                 return True
             if gone == "timeout":
-                seclog.add("signed out: time limit", "", self.client_address[0])
+                seclog.add("signed out: time limit", "", self.peer())
             header = self.headers.get("Authorization")
-            user, why = accounts.login(header, self.client_address[0]) if header else (None, "missing")
+            user, why = accounts.login(header, self.peer()) if header else (None, "missing")
             if user:
                 self.who = {"name": user["name"], "role": user["role"]}
                 return True
@@ -665,6 +705,7 @@ def make_handler(grabber, args, stats):
                 self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "X-RadarLink-Key, Authorization")
                 self.send_header("Access-Control-Max-Age", "600")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
             else:
                 self.send_error(405)
@@ -689,7 +730,7 @@ def make_handler(grabber, args, stats):
             n = int(self.headers.get("Content-Length", 0))
             if n > 65536:
                 raise ValueError("Request too large")
-            data = json.loads(self.rfile.read(n) or b"{}")
+            data = json.loads(self._body or b"{}")
             if not isinstance(data, dict):
                 raise ValueError("Expected a JSON object")
             return data
@@ -703,15 +744,15 @@ def make_handler(grabber, args, stats):
             if not args.users:
                 self.send_json({"ok": True}); return
             user, why = accounts.check(str(data.get("name", ""))[:64], str(data.get("password", ""))[:256],
-                                       self.client_address[0], "page")
+                                       self.peer(), "page")
             if not user:
                 self.send_json({"error": "Too many wrong passwords from this address - wait 5 minutes" if why == "locked"
                                 else "Wrong user name or password"}, 429 if why == "locked" else 401); return
-            tok = sessions.new(user, self.client_address[0])
+            tok = sessions.new(user, self.peer())
             body = json.dumps({"ok": True, "name": user["name"], "role": user["role"]}).encode()
             self.send_response(200)
             self.send_header("Set-Cookie", f"{cookie}={tok}; Path=/; HttpOnly; SameSite=Strict"
-                                           + ("; Secure" if getattr(self.server, "https", False) else ""))
+                                           + ("; Secure" if self.secure() else ""))
             self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers(); self.wfile.write(body)
@@ -719,7 +760,7 @@ def make_handler(grabber, args, stats):
         def sign_out(self):
             s = sessions.end(self.token())
             if s:
-                seclog.add("log out", s["name"], self.client_address[0])
+                seclog.add("log out", s["name"], self.peer())
             body = b'{"ok": true}'
             self.send_response(200)
             self.send_header("Set-Cookie", f"{cookie}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
@@ -729,6 +770,14 @@ def make_handler(grabber, args, stats):
         # ---- POST
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
+            try:                                             # read the whole body first, so the connection stays
+                n = int(self.headers.get("Content-Length", 0))   # in step whatever the answer is
+            except ValueError:
+                n = -1
+            if self.headers.get("Transfer-Encoding") or not 0 <= n <= 65536:
+                self.close_connection = True
+            elif n:
+                self._body = self.rfile.read(n)
             if path == "/login":
                 self.sign_in(); return
             if path == "/logout":
@@ -754,7 +803,7 @@ def make_handler(grabber, args, stats):
             if path == "/api/settings":
                 try:
                     effects = apply_settings(args, grabber, stats.get("hub"), stats, data, who=self.who["name"] or "web (login off)",
-                                             addr=self.client_address[0])
+                                             addr=self.peer())
                 except ValueError as e:
                     self.send_json({"error": str(e)}, 400); return
                 self.send_json({"ok": True, "effects": effects, "settings": current_settings(args)})
@@ -770,7 +819,7 @@ def make_handler(grabber, args, stats):
                                          "'Require login' in the RadarLink window"}, 403); return
             if not self.need("operator"):
                 return
-            who = f"{self.who['name']}@{self.client_address[0].removeprefix('::ffff:')}"
+            who = f"{self.who['name']}@{self.peer().removeprefix('::ffff:')}"
             act = data.get("action")
             try:
                 num = lambda k: float(data[k])
@@ -833,7 +882,7 @@ def make_handler(grabber, args, stats):
                 self.send_json({"error": "Control port is not open on the radar PC"}, 409); return
             if not args.control_password:
                 self.send_json({"error": "No control password is set on the radar PC"}, 403); return
-            client = self.client_address[0]
+            client = self.peer()
             if not rctl.check_password(data.get("password", ""), args.control_password):
                 ctl.refused(client, self.who['name'], data.get("command", ""), "wrong control password")
                 time.sleep(1)                                   # slow down guessing
@@ -861,7 +910,7 @@ def make_handler(grabber, args, stats):
                 if not args.users:
                     self.send_response(303); self.send_header("Location", "/"); self.send_header("Content-Length", "0")
                     self.end_headers(); return
-                self.send_body(web.login_page(args.site_name, bool(getattr(self.server, "https", False))), "text/html; charset=utf-8")
+                self.send_body(web.login_page(args.site_name, self.secure()), "text/html; charset=utf-8")
                 return
             if not self.check_auth():
                 return
@@ -880,7 +929,7 @@ def make_handler(grabber, args, stats):
                     self.send_body(web.control(), "text/html; charset=utf-8")
             elif path == "/api/me":
                 self.send_json({"login": bool(args.users), "name": self.who["name"], "role": self.who["role"],
-                                "https": bool(getattr(self.server, "https", False)), "session": bool(self.who.get("session")),
+                                "https": self.secure(), "session": bool(self.who.get("session")),
                                 "roles": list(racc.ROLES)})
             elif path == "/playback":
                 self.send_body(web.playback(), "text/html; charset=utf-8")
@@ -916,7 +965,7 @@ def make_handler(grabber, args, stats):
                 marks = grabber.marks()
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
                                 "held": bool(trk and trk.held), "marks": self.marks_out(marks), "ai": grabber.ai_out(geom if w else None), "label_fields": args.label_fields,
-                                "png": bool(args.png_on), "tracks": self.tracks_out(tracks), "alarms": alarms,
+                                "png": bool(args.png_on), "link": self.link_info(), "tracks": self.tracks_out(tracks), "alarms": alarms,
                                 "duty": self.duty(), "login": bool(args.users),
                                 "operator": self.operator(), "user": self.who["name"],
                                 "points": ov.project(targets, own, geom, args) if w else [],
@@ -984,22 +1033,69 @@ def make_handler(grabber, args, stats):
                 t = grabber.last_frame_time
                 self.send_json({
                     "connected": grabber.connected, "fps": grabber.fps,
-                    "age_s": time.time() - t if t else -1, "clients": stats["clients"],
+                    "age_s": time.time() - t if t else -1, "clients": stats["clients"] + live_viewers(live_seen),
                     "utc": utc_iso(t)[11:19] + " UTC" if t else "", "frame_time": t,
                     "local": local_time(t, args) if t else "",
                     "jpeg_kb": round(len(grabber.clean_jpeg or b"") / 1024, 1),
                     "png_kb": round(len(grabber.png) / 1024, 1) if grabber.png else None,
                     "width": grabber.out_size[0], "height": grabber.out_size[1],
                 })
+            elif path == "/live":
+                self.live(q)
+            elif path == "/api/link":
+                self.send_json(self.link_info())
             elif path == "/stream":
                 self.stream(clean=q.get("clean") == ["1"], png=q.get("fmt") == ["png"])
             else:
                 self.send_error(404)
 
+        def link_info(self):
+            out = rlive.summary(args, meter) if meter else {"cap": "high"}
+            out["remote"] = bool(self.remote())
+            out["shared"] = bool(getattr(self.server, "proxied", False))
+            return out
+
+        def live(self, q):
+            """Changed parts of the picture since the viewer's last message (see radarlink_live)."""
+            if not live:
+                self.send_error(404); return
+            arg = lambda k, d="": q.get(k, [d])[0]
+            lv = arg("l", "high")
+            lv = lv if lv in rlive.LEVELS else "high"
+            if self.remote():
+                lv = rlive.lower(lv, rlive.cap(args, meter)[0])
+            cid = arg("c")[:24]
+            if cid:
+                live_seen[cid] = time.time()
+            try:
+                since, wait = int(arg("s", "-1")), min(15.0, max(0.0, float(arg("wait", "10"))))
+            except ValueError:
+                self.send_error(400); return
+            msgs = [] if lv == "data" else live.get(lv, arg("g"), since, wait)
+            ids = None
+            if getattr(self.server, "proxied", False) and self.headers.get("X-RL-Missing") and stats.get("relay"):
+                stats["relay"].forget()
+            if msgs and getattr(self.server, "proxied", False) and self.headers.get("X-RL-Share") == "1":
+                link = stats.get("relay")                    # the relay already has these, or gets them once
+                if link and all(link.push(m.id, m.blob) for m in msgs):
+                    ids = ",".join(m.id for m in msgs)
+            body = b"" if ids else b"".join(m.blob for m in msgs)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Live-Level", lv)
+            self.send_header("X-Live-Gen", live.gen)
+            if ids:
+                self.send_header("X-RL-Blobs", ids)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def stream(self, clean, png=False):
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-cache")
+            self.endless()
             self.end_headers()
             stats["clients"] += 1
             last = -1
@@ -1071,7 +1167,7 @@ def make_handler(grabber, args, stats):
 
         def oceaneye(self, path, q):
             self._cors = True
-            usage, client = stats["oe_usage"], self.client_address[0]
+            usage, client = stats["oe_usage"], self.peer()
             if not args.oe_on:
                 self.send_json({"error": "The OceanEye interface is turned off at this site"}, 403); return
             key = roe.check_key(args.oe_keys, roe.presented_key(self.headers, q))
@@ -1162,6 +1258,7 @@ def make_handler(grabber, args, stats):
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=ascii")
             self.send_header("Cache-Control", "no-cache")
+            self.endless()
             self.end_headers()
             seq = hub.state.seq
             try:
@@ -1185,6 +1282,37 @@ def list_devices(maxn=10):
             ok, f = cap.read()
             print(f"  device {i}: {'OK ' + str(f.shape[1]) + 'x' + str(f.shape[0]) if ok else 'opens, no frame'}")
         cap.release()
+
+
+def local_nets():
+    """This PC's IPv6 /64 networks: viewers in them are on the local network even with public addresses."""
+    nets = []
+    for ip in rtls.local_addresses():
+        try:
+            a = ipaddress.ip_address(ip)
+            if a.version == 6 and a.is_global:
+                nets.append(ipaddress.ip_network(f"{ip}/64", strict=False))
+        except ValueError:
+            pass
+    return nets
+
+
+def is_remote(addr, nets=()):
+    """True for viewers outside the local network (their data is counted)."""
+    try:
+        ip = ipaddress.ip_address(str(addr).removeprefix("::ffff:").split("%")[0])
+    except ValueError:
+        return True
+    if ip.is_loopback or ip.is_link_local or ip.is_private:
+        return False
+    return not any(ip in n for n in nets)
+
+
+def live_viewers(seen):
+    now = time.time()
+    for k in [k for k, t in list(seen.items()) if now - t > 30]:
+        seen.pop(k, None)
+    return len(seen)
 
 
 class DualStackServer(ThreadingHTTPServer):
@@ -1252,8 +1380,10 @@ def _setup(a):
     trk = rtrk.Tracker(g, a, a.tracks_path)
     g.tracker = trk
     g.ai = rai.Runner(g, a, a.ai_dir)
+    meter = rlive.DataMeter(os.path.join(HERE, "data_use.json"))
+    live = rlive.LiveEncoder(g, a)
     stats = {"clients": 0, "version": 0, "hub": hub, "control": ctl, "vcam": cam, "recorder": rec,
-             "tracker": trk, "started": time.time(), "oe_usage": roe.Usage()}
+             "tracker": trk, "started": time.time(), "oe_usage": roe.Usage(), "meter": meter, "live": live}
     srv = make_server(a.host, a.port, make_handler(g, a, stats))   # fails early if the port is taken
     srv.daemon_threads = True
     srv.https = bool(ctx)
@@ -1265,10 +1395,29 @@ def _setup(a):
     srv.radar_tracker, srv.radar_ai = trk, g.ai
     link = rrel.SiteLink(a, a.port)                      # outward connection to the ops room relay (if on)
     stats["relay"] = srv.radar_relay = link
+    link.meter = meter
+    srv.radar_live, srv.radar_meter, srv.radar_inner = live, meter, []
+    if a.relay_on:
+        # the relay's viewers come in here (not through the network port), so their data is counted and,
+        # with the shared copy, the relay can say who each viewer is
+        inner = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(g, a, stats))
+        inner.daemon_threads, inner.via_relay, inner.https = True, True, bool(ctx)
+        if ctx:
+            inner.socket = ctx.wrap_socket(inner.socket, server_side=True, do_handshake_on_connect=False)
+        link.local_host, link.local_port = "127.0.0.1", inner.server_address[1]
+        srv.radar_inner.append(inner)
+        if a.relay_share:
+            prox = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(g, a, stats))
+            prox.daemon_threads, prox.via_relay, prox.proxied, prox.https = True, True, True, False
+            link.http_port = prox.server_address[1]
+            srv.radar_inner.append(prox)
+        for s in srv.radar_inner:
+            threading.Thread(target=s.serve_forever, daemon=True).start()
     g.start()
     rec.start()
     trk.start()
     g.ai.start()
+    live.start()
     link.start()
     if a.vcam_on:
         cam.start_cam()
@@ -1288,9 +1437,14 @@ def stop_server(g, srv):
     g.stop()
     for part in (getattr(srv, "radar_hub", None), getattr(srv, "radar_control", None),
                  getattr(srv, "radar_vcam", None), getattr(srv, "radar_recorder", None),
-                 getattr(srv, "radar_tracker", None), getattr(srv, "radar_relay", None), getattr(srv, "radar_ai", None)):
+                 getattr(srv, "radar_tracker", None), getattr(srv, "radar_relay", None), getattr(srv, "radar_ai", None),
+                 getattr(srv, "radar_live", None)):
         if part:
             part.stop() if hasattr(part, "stop") else part.close()
+    for s in getattr(srv, "radar_inner", []):
+        s.shutdown(); s.server_close()
+    if getattr(srv, "radar_meter", None):
+        srv.radar_meter.save()
     srv.shutdown()
     srv.server_close()
 

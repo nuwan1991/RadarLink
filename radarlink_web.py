@@ -45,7 +45,8 @@ VIEWER_CSS = """
 body{margin:0;background:#000;color:#9f9;font-family:sans-serif;text-align:center;overflow-x:hidden}
 a{color:#9cf}#s{padding:6px;font-size:14px}
 #wrap{position:relative;display:inline-block;line-height:0}
-#v{display:block;max-width:100vw;max-height:84vh}
+#v{display:block;max-width:100vw;max-height:84vh;background:#000}
+#lk{background:#111;color:#9f9;border:1px solid #363;font-size:12px}#lki{color:#fc6;font-size:12px}
 body.tg #v{max-height:60vh}
 #ov,#bx{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
 #ov .t{pointer-events:auto;cursor:pointer}
@@ -87,9 +88,12 @@ _VFOOT = (f'<div id="vfoot"><span id="clock"></span> &middot; {E(about.CREDIT)} 
 
 VIEWER_BODY = f"""
 <div id="s"><b>RadarLink</b> <span class="dim">by {E(about.DESIGNER)}</span> &middot;
-<a href="/snapshot" target="_blank">snapshot</a> &middot; {_NAV} &middot; <span id="st"></span></div>
+<a href="/snapshot" target="_blank">snapshot</a> &middot; {_NAV} &middot;
+<select id="lk" title="Picture for this browser. Lower settings use less data; Data only shows tracks and labels without the picture.">
+<option value="auto">Picture: best</option><option value="high">High</option><option value="medium">Medium</option>
+<option value="low">Low</option><option value="data">Data only</option></select> <span id="lki"></span> &middot; <span id="st"></span></div>
 <div id="al"></div>
-<div id="wrap"><div id="hint"></div><div id="vp"><div id="zm"><img id="v" src="/stream?clean=1" alt="radar" draggable="false">
+<div id="wrap"><div id="hint"></div><div id="vp"><div id="zm"><canvas id="v" width="800" height="800"></canvas>
 <svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g><g id="ts"></g><g id="tk"></g><g id="tz"></g></svg></div>{wmk.VIEW_HTML[0]}
 <div id="zc" class="min"><button id="tadd" title="New track: tap an echo" style="display:none">&#10010; Track</button>
 <button id="mark" title="Groups, places, guard zones and labels">Mark</button>
@@ -113,8 +117,7 @@ const LS=window.localStorage||{};
 const P={};function prefs(){P.oc=LS.rl_oc||'#000000';P.ov=LS.rl_ov!=='0';P.bx=LS.rl_bx!=='0';P.bp=LS.rl_bp||'side';
  $('bx').style.display=P.bx?'':'none';}
 prefs();window.addEventListener('storage',()=>{prefs();drawDonut();draw();placeBoxes();});
-let G=null, O=null, FMT='jpeg';
-const SRC=()=>FMT==='png'?'/stream?fmt=png':'/stream?clean=1';
+let G=null, O=null;
 function el(tag,attrs,parent){const e=document.createElementNS(SVG,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
 function drawDonut(){const d=$('donut');
  if(!G||O.area_mode!=='circle'||P.oc==='#000000'){d.setAttribute('d','');return;}
@@ -155,14 +158,49 @@ let OT=0,MODE=null;                 // time of the last good update: alarms only
 async function overlay(){try{const r=await fetch(location.origin+'/api/overlay');if(!r.ok)throw new Error(r.status);
  O=await r.json();G=O.geom;OT=Date.now();
  tracks();duty();
- const f=O.png?'png':'jpeg';if(f!==FMT){FMT=f;$('v').src=SRC()+'&t='+Date.now();}
+ linkInfo();
  $('ov').setAttribute('viewBox',`0 0 ${G.width} ${G.height}`);
  document.body.classList.toggle('tg',O.serial.enabled);drawDonut();draw();placeBoxes();if(O.serial.enabled)table();}catch(e){}}
 overlay();setInterval(overlay,1000);
 setInterval(async()=>{try{const r=await fetch(location.origin+'/status');const j=await r.json();$('clock').textContent=j.local||'';
  $('st').textContent=(j.connected?'SIGNAL OK':'NO SIGNAL')+' | '+j.fps.toFixed(1)+' fps | age '+j.age_s.toFixed(1)+'s | viewers '+j.clients;}
  catch(e){$('st').textContent='connection lost';}},1000);
-$('v').onerror=function(){setTimeout(()=>{this.src=SRC()+'&t='+Date.now()},2000)};
+// ---- live picture: only the changed squares are sent (radarlink_live.py)
+const LV=['high','medium','low','data'],LVN={high:'High',medium:'Medium',low:'Low',data:'Data only'};
+const LIVE={g:'',s:-1,l:''},CID=Math.random().toString(36).slice(2,12),cv=$('v'),cx=cv.getContext('2d');
+const lowest=(a,b)=>LV.indexOf(a)>=LV.indexOf(b)?a:b,sleep=ms=>new Promise(r=>setTimeout(r,ms));
+$('lk').value=LS.rl_link||'auto';$('lk').onchange=()=>{LS.rl_link=$('lk').value;LIVE.s=-1;linkInfo();};
+function wantLevel(){const c=LS.rl_link||'auto',k=O&&O.link;let l=c==='auto'?'high':c;
+ if(k&&k.remote&&k.cap)l=lowest(l,k.cap);return l;}
+function linkInfo(){const k=O&&O.link,c=LS.rl_link||'auto';let t='';
+ if(k&&k.remote&&k.cap&&k.cap!=='high'&&LV.indexOf(k.cap)>LV.indexOf(c==='auto'?'high':c))
+  t='picture lowered to '+LVN[k.cap]+(k.why?' ('+k.why+')':' by the site');
+ $('lki').textContent=t;}
+function blank(){const w=G?G.width:800,h=G?G.height:800;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
+ cx.fillStyle='#000';cx.fillRect(0,0,cv.width,cv.height);}
+async function liveApply(buf){const d=new DataView(buf),td=new TextDecoder();let i=0;
+ while(i<buf.byteLength){const n=d.getUint32(i);i+=4;const h=JSON.parse(td.decode(new Uint8Array(buf,i,n)));i+=n;
+  const m=d.getUint32(i);i+=4;const pic=new Uint8Array(buf,i,m);i+=m;
+  if(!h.k&&(h.g!==LIVE.g||h.s!==LIVE.s+1)){LIVE.s=-1;return;}        // a gap: the next answer starts with a full picture
+  const bm=await createImageBitmap(new Blob([pic]));
+  if(cv.width!==h.W||cv.height!==h.H){cv.width=h.W;cv.height=h.H;}
+  const k=h.W/h.w,kh=h.H/h.h;
+  if(h.k)cx.drawImage(bm,0,0,cv.width,cv.height);
+  else{const T=h.T,cols=Math.ceil(h.w/T);let j=0;
+   for(let q=0;q<h.r.length;q+=2)for(let t=h.r[q];t<h.r[q]+h.r[q+1];t++,j++){
+    const r=Math.floor(t/cols),c=t%cols,mr=Math.floor(j/h.c),mc=j%h.c;
+    const x0=Math.floor(c*T*k),y0=Math.floor(r*T*kh);
+    cx.drawImage(bm,mc*T,mr*T,T,T,x0,y0,Math.ceil((c+1)*T*k)-x0,Math.ceil((r+1)*T*kh)-y0);}}
+  if(bm.close)bm.close();LIVE.g=h.g;LIVE.s=h.s;}}
+async function live(){for(;;){const l=wantLevel();
+ if(l==='data'){LIVE.l='data';LIVE.s=-1;blank();await sleep(2000);continue;}
+ try{const r=await fetch(location.origin+'/live?l='+l+'&s='+(l===LIVE.l?LIVE.s:-1)+'&g='+LIVE.g+'&c='+CID+'&wait=10');
+  if(!r.ok)throw new Error(r.status);const got=r.headers.get('X-Live-Level')||l,buf=await r.arrayBuffer();
+  if(got!==LIVE.l){LIVE.l=got;LIVE.s=-1;}
+  if(got==='data'){blank();await sleep(5000);continue;}
+  await liveApply(buf);}
+ catch(e){await sleep(2000);}}}
+live();
 // ---- data boxes: only changed boxes are downloaded
 const BOX={};let bver=0,lastFull=0;
 // "beside": boxes go in the empty space left/right of the picture (not covering it), at up to
@@ -392,6 +430,15 @@ shown when at least <input type="number" id="ai_min_sure" min="0" max="100" step
 <div class="row"><label>OceanEye</label><label style="min-width:0"><input type="checkbox" id="alarms_to_oceaneye"> send track alarms to OceanEye</label></div>
 <div class="row"><label></label><button class="p" id="apply_trk">Apply tracking settings</button></div>
 
+<h2>Link (viewers outside this network)</h2>
+<div class="row"><label>Best picture</label><select id="link_max"><option value="high">High</option>
+<option value="medium">Medium</option><option value="low">Low</option><option value="data">Data only</option></select>
+<span class="note">for viewers through the relay or from outside the local network; each viewer can choose lower</span></div>
+<div class="row"><label>Monthly limit</label><input type="number" id="data_limit_gb" min="0" step="1" style="width:90px"> GB
+<span class="note">0 = no limit. From 75 % of it the picture steps down to Medium, from 90 % Low, from 100 % Data only</span></div>
+<div class="row"><label>Data used</label><span id="datause"></span></div>
+<div class="row"><label></label><button class="p" id="apply_link">Apply link settings</button></div>
+
 <h2>Site (for OceanEye)</h2>
 <div class="row"><label>Site name</label><input type="text" id="site_name" style="width:220px"></div>
 <div class="row"><label>Antenna position</label>Lat <input type="number" id="site_lat" step="0.00001" style="width:120px">
@@ -452,6 +499,11 @@ for(const b of document.querySelectorAll('[data-p]'))b.onclick=()=>{const[f,q,s]
 $('res').onchange=()=>{if($('res').value){const[w,h]=$('res').value.split('x');setv('width',w);setv('height',h);}};
 $('apply_cap').onclick=()=>send(CAP);$('apply_ser').onclick=()=>send(SER);$('apply_ovl').onclick=()=>send(OVL);
 $('apply_site').onclick=()=>send(SITE);
+$('apply_link').onclick=()=>send(['link_max','data_limit_gb']);
+async function datause(){try{const r=await fetch(location.origin+'/api/link');const k=await r.json();
+ $('datause').textContent=k.today_mb+' MB today, '+(k.month_mb/1000).toFixed(2)+' GB this month'+
+ (k.cap!==k.link_max?' - picture now lowered to '+k.cap_name+(k.why?' ('+k.why+')':''):'');}catch(e){}}
+datause();setInterval(datause,15000);
 $('apply_trk').onclick=()=>send(['trk_min_sat','trk_min_val','trk_max_kn','trk_coast_s','trk_trail_min','alarms_to_oceaneye','ai_on','ai_min_sure']);
 $('apply_rec').onclick=()=>send(['rec_on','rec_interval','rec_max_gb']);
 async function recst(){try{const r=await fetch(location.origin+'/api/rec/status');const s=await r.json();

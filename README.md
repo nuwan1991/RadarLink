@@ -135,8 +135,20 @@ Network address, port and login can only be changed in the window on the radar P
 - **Encrypted recordings** (Recording tab, off by default): new pictures and their details are encrypted. A recovery
   key is shown **once**; write it down. Without it, recordings cannot be opened on another PC.
   **Enter a recovery key** makes older recordings play again.
+- **Shared copy through the relay** (System tab, off by default): saves data when several ops room viewers
+  watch one site, but the relay PC then sees the pictures and sign-ins (see [outward_connection.md](docs/outward_connection.md)).
 - **Operator PIN** (Network tab, off by default): each operator chooses a PIN the first time and needs it to go on
   duty. After 5 wrong PINs, wait a minute. An admin can clear a PIN.
+
+### Less data
+- The live web page gets only the **changed parts of the picture**, with a full picture when it starts and
+  now and then. Each browser can choose **High, Medium, Low or Data only** (tracks and labels, no picture).
+- **System tab → Link and data**: the best picture for viewers through the relay or from outside the local
+  network, and an optional **monthly limit**: from 75 % of it the picture steps down to Medium, from 90 % Low,
+  from 100 % Data only. Data used today and this month is shown there and on the settings page (`data_use.json`).
+  Viewers on the local network are not counted or limited.
+- VLC, OceanEye, snapshots and `/stream` are unchanged (full pictures), counted but never limited.
+- Connections are now kept open, so through the relay a page no longer opens a new tunnel for every request.
 
 Desktop viewer with recording:
 ```bash
