@@ -82,12 +82,16 @@ class HandoverUI:
         if not tv:
             return
         ho = self.stats.get("handover") if self.g and self.stats else None
-        rows = ho.screen(None, None)["sites"] if ho and self.g.a.ho_on else [
-            dict(s, name=s["name"] or "(waiting for the other site)", link="", error="", clock_s=None) for s in self.ho_sites_now()]
+        live = {s["id"]: s for s in ho.screen(None, None)["sites"]} if ho else {}
+        rows = []                                             # one row per saved site, in the same order: the buttons go by row
+        for s in self.ho_sites_now():
+            p = live.get(s["id"]) or {}
+            rows.append(dict(s, name=s["name"] or p.get("name") or "(waiting for the other site)", link=p.get("link", ""),
+                             error=p.get("error", ""), clock_s=p.get("clock_s")))
         sel = tv.selection()
         tv.delete(*tv.get_children())
         for i, s in enumerate(rows):
-            text = "key lost - pair this site again" if not s.get("key", "x") else rho.site_text(s)
+            text = "key lost - pair this site again" if not s["key"] else rho.site_text(s)
             tv.insert("", "end", iid=str(i), text=s["name"], values=(text,))
         if sel and tv.exists(sel[0]):
             tv.selection_set(sel[0])

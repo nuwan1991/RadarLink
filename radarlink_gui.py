@@ -164,6 +164,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             except ValueError:
                 cfg["users"] = []
         self.lists = {k: list(cfg.get(k) or []) for k in LISTS}
+        self.lists["ho_sites"] = rho.saved_sites(self.lists["ho_sites"])   # an incomplete entry must not stop the program
         self.lost_keys = getattr(self, "lost_keys", [])
         self.panel_open = bool(cfg.get("panel_open", True))
         self.site_id = cfg.get("site_id") or roe.new_site_id()      # fixed identity of this site for OceanEye

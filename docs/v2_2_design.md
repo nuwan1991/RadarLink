@@ -3,7 +3,8 @@
 RadarLink by LCDR (L) WKMND Bandara
 © 2026 LCDR (L) WKMND Bandara. All rights reserved.
 
-Status: **final**, approved by the designer 2026-12-17. Stages 1 (tracking), 2 (labels, groups, guard zones), 3 (replaceable AI), 4 (security), 5 (bandwidth and relay) and 6 (handover between sites) are built.
+Status: **final**, approved by the designer 2026-12-17. Stages 1 (tracking), 2 (labels, groups, guard zones), 3 (replaceable AI), 4 (security), 5 (bandwidth and relay) and 6 (handover between sites) are built; 7 (full test, documents and build) makes
+release 2.2.0. Still to try on the real radar: tracking, the data saving and handover between two real sites (section 10).
 
 ## 1. Tracking
 - Each track is kept as a real position (bearing and distance from the radar, and latitude/longitude when the

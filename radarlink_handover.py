@@ -81,7 +81,8 @@ def read_invite(code):
         raise ValueError("The code is damaged - copy it again, all of it")
     url = clean(d.get("u"), 120)
     return {"id": clean(d["i"], 40), "name": clean(d.get("n"), 40) or "Site", "key": d["k"],
-            "path": "direct" if url else "relay", "url": url, "send": True, "receive": True}
+            "path": "direct" if url else "relay", "url": url, "send": True, "receive": True,
+            "pending": False, "made": int(time.time())}
 
 
 def validate_sites(value):
@@ -100,6 +101,17 @@ def validate_sites(value):
                     "receive": bool(s.get("receive", True)), "pending": bool(s.get("pending")),
                     "made": int(s.get("made") or 0)})
     return out
+
+
+def saved_sites(value):
+    """Paired sites from a settings file: missing fields filled in, damaged entries left out."""
+    out = []
+    for s in value if isinstance(value, list) else []:
+        try:
+            out += validate_sites([s])
+        except (ValueError, TypeError, OverflowError) as e:
+            print(f"[!] {e} - left out")
+    return out[:MAX_SITES]
 
 
 def seal(key, frm, to, obj):

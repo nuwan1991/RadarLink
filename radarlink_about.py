@@ -8,7 +8,7 @@ import base64
 
 APP_NAME = "RadarLink"
 TAGLINE = "Radar Capture & Remote Monitoring"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 DESIGNER = "LCDR (L) WKMND Bandara"
 CREDIT = f"{APP_NAME} by {DESIGNER}"
 DESIGNED_BY = f"Designed by {DESIGNER}"
@@ -65,6 +65,18 @@ GUIDE = [
         "When you change the range on the radar, press the Range button and choose the new range. It is not needed when the radar sends its range on the serial cable. If the picture changes and the range was not entered, tracks are held until you choose the range or say it is right.",
         "Admin: draw ignore areas over land and fixed objects (Overlay tab). Echoes inside them are not followed.",
     ]),
+    ("AI suggestions", [
+        "An AI put in the ai folder (an ONNX model or its own program) can suggest new targets with a dashed box and how sure it is. Nothing is tracked until an operator accepts a suggestion. The admin must approve an AI before it runs (AI tab); see docs/ai_guide.md.",
+    ]),
+    ("Handover between sites", [
+        "Admin, System tab: Invite a site gives a code for the other site's admin, who enters it with Enter a code. Each pair of sites has its own key; every message is encrypted, through the ops room relay or directly.",
+        "Right-click a track, Hand over to, and choose the site. The other site sees it as expected (orange broken circle) and a square on the echo it suggests. Right-click it there: Accept on the suggested echo, Accept on the echo here, or Reject with a reason. Nothing is accepted by itself.",
+        "Both sites keep the same common number. Not answered in time: an alarm at both sites. After acceptance the sending site drops the track when it leaves its range.",
+    ]),
+    ("Security", [
+        "Web pages open a sign-in page; a sign-in ends after 30 minutes without use. Sign-ins, wrong passwords, settings and key changes are in the security log (Network tab).",
+        "Keys in the settings file are protected by Windows and can only be opened on this PC. Recordings can be encrypted (Recording tab): keep the recovery key shown once.",
+    ]),
     ("Capture area", [
         "Full picture sends everything. Box sends a rectangle. Circle sends only the radar circle; everything outside it is sent as plain black, which costs almost no bandwidth.",
         "Set the box or circle on the web Settings page: drag a rectangle, or click the circle's centre and then a point on its edge. Each viewer can choose the colour shown outside the circle.",
@@ -81,6 +93,7 @@ GUIDE = [
     ("Bandwidth", [
         "Use the presets: LAN (10 fps), Normal (5 fps) or VSAT (1 fps, smaller). The status bar shows the estimated bandwidth per viewer.",
         "The circle capture area and lower JPEG quality reduce bandwidth the most.",
+        "The live web page gets only the changed parts of the picture. Each viewer can choose High, Medium, Low or Data only. System tab, Link and data: the best picture for viewers outside this network and an optional monthly limit, with the data used.",
     ]),
     ("Remote viewing", [
         "Over the internet use Tailscale (or another VPN): install it on this PC and on each viewing device with the same account, then open http://<Tailscale IP>:8080/.",

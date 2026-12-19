@@ -1,6 +1,6 @@
 # RadarLink
 
-**RadarLink by LCDR (L) WKMND Bandara** · v1.1.0 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
+**RadarLink by LCDR (L) WKMND Bandara** · v2.2.0 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
 
 Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture card (UVC, appears as a camera) and streams it over IP to a remote location.
 
@@ -16,6 +16,12 @@ Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture ca
   blinking red when CPA/TCPA is dangerous; range/orientation follow the radar (RSD) or are set manually
 - **Manual tracks**: mark an echo and RadarLink follows it by its real position - through short fades, crossings and
   range changes - with bearing, speed, course, CPA, quality, trail and alarms; ignore areas for land
+- **Labels, groups and guard zones** (2.2.0): type, identity and note on tracks, groups of targets drawn round
+  their echoes, places, guard zones with alarms, and a history for Excel
+- **AI suggestions** (2.2.0): a replaceable AI in the `ai` folder suggests targets; an operator accepts them
+- **Less data** (2.2.0): the live page gets only the changed parts of the picture, four picture levels and a
+  monthly data limit
+- **Handover between sites** (2.2.0): hand a track to the next radar site, accepted there by its operator
 - **Remote control output** (separate serial port to the radar keyboard), with strict safeguards
 - **OceanEye-ready**: `/api/site` describes the site and the picture geometry; every frame carries its capture time
 - About & help tab / page with the designer details and a user guide
