@@ -28,11 +28,11 @@ class HandoverUI:
         self.row_entry(t, r, "Answer within (min)", "ho_wait_min", cfg, 6); r += 1
         self.row_entry(t, r, "This site's address", "ho_url", cfg, 26); r += 1
         self.note(t, r, "Only for sites that reach this one directly on the internal network, e.g. "
-                        f"{self.ho_my_url()}. Sites using the ops room relay need nothing here."); r += 1
+                        f"{self.ho_my_url()}. Sites using the operations room relay need nothing here."); r += 1
         ttk.Button(t, text="Apply", command=self.ho_apply).grid(row=r, column=0, sticky="w", pady=4); r += 1
         self.tv_ho = ttk.Treeview(t, columns=("state",), height=4, selectmode="browse")
         self.tv_ho.heading("#0", text="Site"); self.tv_ho.column("#0", width=110, stretch=False)
-        self.tv_ho.heading("state", text="How and state"); self.tv_ho.column("state", width=230)
+        self.tv_ho.heading("state", text="Connection and state"); self.tv_ho.column("state", width=230)
         self.tv_ho.grid(row=r, column=0, columnspan=3, sticky="ew"); r += 1
         bf = ttk.Frame(t); bf.grid(row=r, column=0, columnspan=3, sticky="w", pady=2); r += 1
         for txt, cmd in (("Invite a site…", self.ho_invite), ("Enter a code…", self.ho_enter), ("Change…", self.ho_edit),
@@ -91,7 +91,7 @@ class HandoverUI:
         sel = tv.selection()
         tv.delete(*tv.get_children())
         for i, s in enumerate(rows):
-            text = "key lost - pair this site again" if not s["key"] else rho.site_text(s)
+            text = "key lost: pair this site again" if not s["key"] else rho.site_text(s)
             tv.insert("", "end", iid=str(i), text=s["name"], values=(text,))
         if sel and tv.exists(sel[0]):
             tv.selection_set(sel[0])
@@ -111,7 +111,7 @@ class HandoverUI:
             messagebox.showinfo(APP, f"At most {rho.MAX_SITES} sites."); return
         direct = messagebox.askyesnocancel(APP, "Can the other site reach this site directly on the internal network?\n\n"
                                                 "Yes: directly (this site's address goes into the code)\n"
-                                                "No: through the ops room relay")
+                                                "No: through the operations room relay")
         if direct is None:
             return
         url = ""
@@ -154,7 +154,7 @@ class HandoverUI:
         ho = self.stats.get("handover") if self.g and self.stats else None
         if ho:
             ho.hello(e["id"])
-        messagebox.showinfo(APP, f"{e['name']} added ({'directly at ' + e['url'] if e['path'] == 'direct' else 'through the ops room relay'})."
+        messagebox.showinfo(APP, f"{e['name']} added ({'directly at ' + e['url'] if e['path'] == 'direct' else 'through the operations room relay'})."
                                  + ("" if self.v["ho_on"].get() else "\n\nTurn on handover above and press Apply to use it."))
 
     def ho_edit(self):
@@ -169,7 +169,7 @@ class HandoverUI:
         f = ttk.Frame(d, padding=10); f.pack()
         path, url = tk.StringVar(value=s["path"]), tk.StringVar(value=s["url"])
         snd, rcv = tk.BooleanVar(value=s["send"]), tk.BooleanVar(value=s["receive"])
-        ttk.Radiobutton(f, text="Through the ops room relay", value="relay", variable=path).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Radiobutton(f, text="Through the operations room relay", value="relay", variable=path).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Radiobutton(f, text="Directly, at this address:", value="direct", variable=path).grid(row=1, column=0, sticky="w")
         ttk.Entry(f, textvariable=url, width=30).grid(row=1, column=1, sticky="w")
         ttk.Checkbutton(f, text="May hand over to this site", variable=snd).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
@@ -183,7 +183,7 @@ class HandoverUI:
                 messagebox.showerror(APP, str(e), parent=d); return
             d.destroy()
         bf = ttk.Frame(f); bf.grid(row=4, column=0, columnspan=2, pady=(8, 0))
-        ttk.Button(bf, text="OK", command=ok).pack(side="left", padx=4)
+        ttk.Button(bf, text="Save", command=ok).pack(side="left", padx=4)
         ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="left", padx=4)
 
     def ho_remove(self):
@@ -270,7 +270,7 @@ class HandoverUI:
             return
         sub = tk.Menu(m, tearoff=0)
         for s in sites:
-            sub.add_command(label=s["name"] + ("" if s["link"] != "down" else "  (link down - waits)"),
+            sub.add_command(label=s["name"] + ("" if s["link"] != "down" else "  (no link: sent later)"),
                             command=lambda s=s: self.ho_offer(t["id"], s["id"]))
         m.add_cascade(label="Hand over to", menu=sub)
         for h in st["outgoing"]:
@@ -302,7 +302,7 @@ class HandoverUI:
 
     def ho_offer(self, tid, sid):
         if self.ho_do(lambda ho: ho.offer(tid, sid, self.ho_who(), rops.public(self.operators.duty))):
-            self.set_status(f"{tid} offered - waiting for the other site")
+            self.set_status(f"{tid} offered, waiting for the other site")
 
     def ho_accept(self, hid, pt=None):
         op = rops.public(self.operators.duty)

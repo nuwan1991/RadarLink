@@ -253,7 +253,7 @@ class SiteLink:
         """Fetch the offered update package into `dest`. Its signature is checked when it is installed."""
         offer = self.offer
         if not offer:
-            raise ValueError("the ops room relay offers no update")
+            raise ValueError("the operations room relay offers no update")
         s = self._connect()
         try:
             s.settimeout(30)
@@ -290,7 +290,7 @@ class SiteLink:
         """Send a handover message to another site through the relay. Raises ConnectionError if it was not delivered."""
         s, lock = self._ctl, self._ctl_lock
         if not s or self.state != "connected":
-            raise ConnectionError("not connected to the ops room relay" + (f" ({self.error})" if self.error else ""))
+            raise ConnectionError("not connected to the operations room relay" + (f" ({self.error})" if self.error else ""))
         ref = secrets.token_hex(6)
         w = self._posts[ref] = [threading.Event(), None]
         try:
@@ -981,7 +981,7 @@ def run_gui(relay):
     import radarlink_splash as rsplash
     rsplash.set_icon(app, "icon_relay.png", app_id="RadarLink.Relay")
     top = ttk.Frame(app, padding=8); top.pack(fill="x")
-    ttk.Label(top, text="RadarLink Relay - ops room", font=("Segoe UI", 12, "bold")).pack(side="left")
+    ttk.Label(top, text="RadarLink Relay - Operations room", font=("Segoe UI", 12, "bold")).pack(side="left")
     ttk.Label(top, text=about.CREDIT, foreground="#1a7f37").pack(side="right")
     info = ttk.Label(app, padding=(8, 0), justify="left"); info.pack(fill="x")
     cols = ("port", "state", "site", "from", "viewers", "mb")
@@ -1059,7 +1059,7 @@ def run_gui(relay):
         except (rrel.ReleaseError, OSError) as e:
             messagebox.showerror("RadarLink Relay", f"Not offered: {e}"); return
         messagebox.showinfo("RadarLink Relay", f"RadarLink {v} is now offered to the sites. Each site installs "
-                                               "it when someone there presses 'Get update from ops room'.")
+                                               "it when someone there presses 'Get update from operations room'.")
         refresh()
 
     def withdraw():

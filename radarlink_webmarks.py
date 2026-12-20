@@ -75,6 +75,7 @@ function drawHo(root,H,W,click){if(!H||!H.on)return;const k=W/(root.ownerSVGElem
   const fs=Math.max(11*s,10*k),m=Math.floor(Math.max(0,h.left_s||0)/60),sc=Math.max(0,h.left_s||0)%60;
   const t=E('text',{x:h.x-h.r,y:h.y+h.r+fs*1.1,fill:C,'font-size':fs,'font-family':'sans-serif','font-weight':'bold'});
   t.textContent=h.name+' from '+h.from_name+' '+m+':'+String(sc).padStart(2,'0');}}
+// F null: no labels
 function drawMarks(root,tracks,marks,F,W,H,click){root.replaceChildren();const M=marks||{},L=[],
   k=W/(root.ownerSVGElement.getBoundingClientRect().width||W),s=Math.max(W/800,.7*k),fs=Math.max(12*s,10.5*k),lh=1.17*fs;   // k: picture pixels per screen pixel, so a phone can be read
  const E=(t,a,p)=>{const x=document.createElementNS(SVG,t);for(const k in a)x.setAttribute(k,a[k]);(p||root).appendChild(x);return x;};
@@ -88,7 +89,7 @@ function drawMarks(root,tracks,marks,F,W,H,click){root.replaceChildren();const M
  for(const t of (M.groups||[]).concat(tracks||[])){const G1=!!t.kind,c=MK.col[t.identity||'unknown'],g=grp(t,G1?'group':'track');let r=Math.max(6,8*s),y=t.y;
   const ring=t.state!=='tracking'?MK.alarm:t.danger?MK.danger:null,dash=t.quality==='estimated'||t.kind==='fixed';
   for(const p of t.trail||[])E('circle',{cx:p[0],cy:p[1],r:1.5*s,fill:c},g);
-  const tx=labTxt(t,F);
+  const tx=F?labTxt(t,F):[];
   if(G1){const P=ellPts(t),d=ptsD(P);E('path',Object.assign({d,fill:'none',stroke:c,'stroke-width':1.8*s},dash?{'stroke-dasharray':8*s+' '+6*s}:{}),g);
    if(ring)E('path',{d,fill:'none',stroke:ring,'stroke-width':2*s,class:'danger'},g);
    E('path',{d,fill:'none',stroke:'transparent','stroke-width':14*s},g);r=3*s;y=Math.min(...P.map(q=>q[1]))-lh*tx.length/2;}
@@ -97,6 +98,7 @@ function drawMarks(root,tracks,marks,F,W,H,click){root.replaceChildren();const M
   E('circle',{cx:t.x,cy:t.y,r:16*s,fill:'transparent'},g);
   if(t.vx!==t.x||t.vy!==t.y)E('line',{x1:t.x,y1:t.y,x2:t.vx,y2:t.vy,stroke:c,'stroke-width':1.6*s},g);
   L.push({id:t.id,x:t.x,y,r:1.4*r,c:ring||c,g,t:tx});}
+ if(!F)L.length=0;
  for(const l of L){l.w=Math.max(0,...l.t.map(q=>q.length))*fs*.56;l.h=lh*l.t.length;}
  const at=placeLabels(L,W,H);
  for(const l of L){const [a,b,far]=at[l.id];if(far&&l.t.length)E('line',{x1:l.x,y1:l.y,x2:Math.min(Math.max(l.x,a),a+l.w),y2:Math.min(Math.max(l.y,b),b+l.h),stroke:l.c,'stroke-width':s},l.g);
@@ -173,9 +175,9 @@ function labelForm(t,fresh){const g=!!t.kind,F=[['name','Name','text',fresh&&t.n
  if(g)F.push(['count','Number of targets (empty = counted by RadarLink)','text',t.count_by==='operator'?String(t.count):''],['kind','Movement',{moving:'Follows its echoes',fixed:'Stays in place'},t.kind]);
  form((fresh?'New '+(g?'group ':'track '):g?'Group ':'Track ')+t.id,F,v=>{if(g)v.count=v.count.trim()===''?null:v.count.trim();return send(Object.assign({action:'edit',id:t.id},v));},
   fresh?()=>tpost({action:'drop',id:t.id}):null);}
-function zoneForm(z,fresh){form((fresh?'New guard zone ':'Guard zone ')+z.id,[['name','Name','text',z.name],['mode','Alarm when a track or group',{enter:'enters',leave:'leaves'},z.mode],['on','Switched on','check',z.on]],
+function zoneForm(z,fresh){form((fresh?'New guard zone ':'Guard zone ')+z.id,[['name','Name','text',z.name],['mode','Alert when a track or group',{enter:'enters',leave:'leaves'},z.mode],['on','Switched on','check',z.on]],
  v=>send(Object.assign({action:'mark_edit',id:z.id},v)),fresh?()=>tpost({action:'mark_drop',id:z.id}):null);}
-function labelsForm(){const F=labF()||O.label_fields||MK.def;form('Labels in this browser show',Object.entries(MK.fields).map(([k,v])=>[k,v,'check',F.includes(k)]),
+function labelsForm(){const F=labF()||O.label_fields||MK.def;form('Labels show (in this browser)',Object.entries(MK.fields).map(([k,v])=>[k,v,'check',F.includes(k)]),
  async v=>{LS.rl_lab=JSON.stringify(Object.keys(v).filter(k=>v[k]));tracks();});}
 function popup(ev,rows,acts){const b=$('info');b.replaceChildren();
  for(const r of rows){const d=document.createElement('div');d.textContent=Array.isArray(r)?r[0]+': '+r[1]:r;b.appendChild(d);}
@@ -184,16 +186,16 @@ function popup(ev,rows,acts){const b=$('info');b.replaceChildren();
  b.style.top=Math.max(0,Math.min(ev.clientY-w.top-20,w.height-b.offsetHeight-4))+'px';}
 $('mark').onclick=ev=>{ev.stopPropagation();if(MODE){setMode(null);return;}
  popup(ev,O.operator?['Mark on the picture:']:[],(O.operator?[['Group of targets',()=>startShape('group')],['Place',()=>setMode('place')],['Guard zone, round',()=>startShape('zone')],
-  ['Guard zone with corners',()=>setMode('corners')],['History for Excel',()=>{location.href='/api/history.csv';}]]:[]).concat([['Labels show\u2026',labelsForm]]));};
+  ['Guard zone with corners',()=>setMode('corners')],['Track history (CSV)',()=>{location.href='/api/history.csv';}]]:[]).concat([['Choose labels\u2026',labelsForm]]));};
 function pick(d,ev,what){if(MODE)return;ev.stopPropagation();
  if(what==='track'||what==='group')return tinfo(d,ev);
  const del=()=>{if(confirm('Delete '+d.name+'?'))tpost({action:'mark_drop',id:d.id});};
- if(what==='zone')popup(ev,[['Guard zone',d.name],['Alarm when',d.mode==='enter'?'entering':'leaving'],['State',d.on?'on':'off']],
+ if(what==='zone')popup(ev,[['Guard zone',d.name],['Alert when',d.mode==='enter'?'entering':'leaving'],['State',d.on?'on':'off']],
   O.operator?[['Change',()=>zoneForm(d)],[d.on?'Switch off':'Switch on',()=>tpost({action:'mark_edit',id:d.id,on:!d.on})],['Delete',del]]:[]);
- else popup(ev,[['Place',d.name],['Bearing',n(d.brg)+'\u00b0'],['Distance',n(d.dist,2)+' NM'],['Position',d.lat!=null?d.lat.toFixed(5)+', '+d.lon.toFixed(5):'-']],
+ else popup(ev,[['Place',d.name],['Bearing',n(d.brg)+'\u00b0'],['Range',n(d.dist,2)+' NM'],['Position',d.lat!=null?d.lat.toFixed(5)+', '+d.lon.toFixed(5):'-']],
   O.operator?[['Rename',()=>form('Place '+d.id,[['name','Name','text',d.name]],v=>send({action:'mark_edit',id:d.id,name:v.name}))],['Delete',del]]:[]);}
 function suggest(a,ev){if(MODE)return;ev.stopPropagation();
- popup(ev,[['AI suggestion',a.id],['Sure',a.sure+' %'],(O.operator?'Accept it to start a track on it.':'An operator can accept it.')],
+ popup(ev,[['AI suggestion',a.id],['Certainty',a.sure+' %'],(O.operator?'Accept it to start a track on it.':'An operator can accept it.')],
   O.operator?[['Accept',()=>tpost({action:'ai_accept',id:a.id}).then(j=>j&&later(j.id,t=>labelForm(t,true)))],['Reject',()=>tpost({action:'ai_reject',id:a.id})]]:[]);}
 function hoPick(h,ev){if(MODE)return;ev.stopPropagation();
  popup(ev,[['Handover from',h.from_name],['Common number',h.common],['Name',h.name],['Type',MK.types[h.type]||'-'],['Identity',MK.ids[h.identity]||'-'],['Note',h.note||'-'],
@@ -205,15 +207,15 @@ function hoPick(h,ev){if(MODE)return;ev.stopPropagation();
 function hoActs(t){const H=O.handover;if(!H||!H.on||!O.operator)return [];
  const busy=(H.outgoing||[]).filter(h=>h.tid===t.id&&(h.state==='sending'||h.state==='offered'));
  return busy.map(h=>['Withdraw handover to '+h.to_name,()=>tpost({action:'ho_cancel',hid:h.hid})]).concat(busy.length?[]:
-  (H.sites||[]).filter(s=>s.send&&!s.pending).map(s=>['Hand over to '+s.name+(s.link==='down'?' (link down - waits)':''),()=>tpost({action:'handover',id:t.id,to:s.id})]));}
+  (H.sites||[]).filter(s=>s.send&&!s.pending).map(s=>['Hand over to '+s.name+(s.link==='down'?' (no link: sent later)':''),()=>tpost({action:'handover',id:t.id,to:s.id})]));}
 function again(t){if(t.kind)startShape(t.id,{x:t.x,y:t.y,a:t.a,b:t.b,ang:t.ang});else setMode(t.id,'Tap where '+t.name+' is now (Esc to cancel)');}
-function dropIt(t){if(confirm('Drop '+(t.kind?'group ':'track ')+t.name+'?'))tpost({action:'drop',id:t.id});}
+function dropIt(t){if(confirm('Delete '+(t.kind?'group ':'track ')+t.name+'?'))tpost({action:'drop',id:t.id});}
 function tinfo(t,ev){const g=!!t.kind;
- const rows=[[g?'Group':'Track',t.id+' '+t.name],['Type',MK.types[t.type]||'-'],['Identity',MK.ids[t.identity]||'-']].concat(g?[['Targets',cntTxt(t)],['Size',n(t.long_nm,2)+' x '+n(t.wide_nm,2)+' NM'],['Tracks in it',t.tracks.join(', ')||'-']]:[],
-  [['Bearing',n(t.brg)+'\u00b0'],['Distance',n(t.dist,2)+' NM'],['Speed',n(t.spd)+' kn'],['Course',n(t.crs)+'\u00b0'],['CPA'+(g?' of the edge':''),n(t.cpa,2)+' NM'],['TCPA',n(t.tcpa)+' min'],['State',sttx(t)],
+ const rows=[[g?'Group':'Track',t.id+' '+t.name],['Type',MK.types[t.type]||'-'],['Identity',MK.ids[t.identity]||'-']].concat(g?[['Targets',cntTxt(t)],['Size',n(t.long_nm,2)+' \u00d7 '+n(t.wide_nm,2)+' NM'],['Tracks in it',t.tracks.join(', ')||'-']]:[],
+  [['Bearing',n(t.brg)+'\u00b0'],['Range',n(t.dist,2)+' NM'],['Speed',n(t.spd)+' kn'],['Course',n(t.crs)+'\u00b0'],['CPA'+(g?' of the edge':''),n(t.cpa,2)+' NM'],['TCPA',n(t.tcpa)+' min'],['State',sttx(t)],
   ['Position',t.lat!=null?t.lat.toFixed(5)+', '+t.lon.toFixed(5):'-'],['Note',t.note||'-'],['By',t.operator?opn(t.operator):t.by||'-']].concat(t.ai?[['Suggested by',t.ai.name+' '+t.ai.version+' ('+t.ai.sure+' %)']]:[]));
- popup(ev,rows,O.operator?[['Label',()=>labelForm(t)],[g?'Move / resize':'Re-click',()=>again(t)]].concat(t.state!=='tracking'?[['Confirm',()=>tpost({action:'confirm',id:t.id})]]:[],
-  hoActs(t),[['History',()=>{location.href='/api/history.csv?id='+t.id;}],['Drop',()=>dropIt(t)]]):[]);}
+ popup(ev,rows,O.operator?[['Label',()=>labelForm(t)],[g?'Move or resize':'Reposition',()=>again(t)]].concat(t.state!=='tracking'?[['Confirm',()=>tpost({action:'confirm',id:t.id})]]:[],
+  hoActs(t),[['History',()=>{location.href='/api/history.csv?id='+t.id;}],['Delete',()=>dropIt(t)]]):[]);}
 function ttable(){const g=(O.marks||{}).groups||[],T=O.tracks||[],used=new Set(),rows=[];
  for(const x of g){rows.push([x,'']);for(const t of T)if(x.tracks.includes(t.id)&&!used.has(t.id)){used.add(t.id);rows.push([t,'\u2514 ']);}}
  for(const t of T)if(!used.has(t.id))rows.push([t,'']);

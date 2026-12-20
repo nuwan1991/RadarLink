@@ -8,7 +8,7 @@ RadarLink by LCDR (L) WKMND Bandara
 | File | Use |
 |---|---|
 | `RadarLink-Setup-<version>.exe` | Installer for a new PC. Run it again later to repair or update by hand. |
-| `RadarLink-<version>-update.rlu` | Signed update package: **Install update from file…** at a site, or offered to every site by the ops room relay. |
+| `RadarLink-<version>-update.rlu` | Signed update package: **Install update from file…** at a site, or offered to every site by the operations room relay. |
 | `RadarLink-Offline-<version>.exe` | One file that runs directly, with nothing to install and no internet. Put it in a folder of its own: settings, users and recordings are saved beside it. |
 | `RadarLink-<version>-portable.zip` | Copy-and-run folder (also signed), for a PC where nothing can be installed. |
 
@@ -46,7 +46,7 @@ SmartScreen says *unknown publisher*: press **More info → Run anyway**.
    - Desktop shortcut.
    - Start menu shortcuts (RadarLink and RadarLink Relay).
    - **Allow incoming connections in Windows Firewall**. This is the only step that asks for administrator
-     permission. It is not needed when the site uses only the outward connection to the ops room.
+     permission. It is not needed when the site uses only the outward connection to the operations room.
 4. RadarLink appears under *Settings → Apps*, and can be removed from there.
 
 Installing over an existing copy keeps its settings, users, recordings and certificates.
@@ -82,8 +82,8 @@ match, or that is older than the installed version. Because of this, an update c
 stick, e-mail or the relay.
 
 - **From a file:** System → **Install update from file…** → pick the `.rlu` file.
-- **From the ops room:** in the RadarLink Relay window press **Offer update to sites…** and pick the `.rlu`
-  file. Every connected site then shows *Ops room offers version X* with a **Get update from ops room**
+- **From the operations room:** in the RadarLink Relay window press **Offer update to sites…** and pick the `.rlu`
+  file. Every connected site then shows *Operations room offers version X* with a **Get update from operations room**
   button. The site downloads the file through its existing outward connection and checks the signature
   itself, so the relay cannot change what is installed. Nothing installs until someone at the site
   presses the button.
@@ -98,4 +98,4 @@ The relay window shows each site's version in the *Site says* column.
 1. Raise `VERSION` in `radarlink_about.py`.
 2. `python build_release.py`
 3. Test the installer on a spare PC.
-4. Give the `.rlu` to the ops room relay, or to the sites.
+4. Give the `.rlu` to the operations room relay, or to the sites.

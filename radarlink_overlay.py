@@ -257,11 +257,11 @@ def project(targets, own, geom, a):
 COLOURS = {"normal": (80, 255, 80), "danger": (40, 40, 255), "stale": (160, 160, 160)}
 
 
-def draw_overlay(img, targets, own, geom, a):
+def draw_overlay(img, targets, own, geom, a, steady=False):
     """Burn the target overlay into a picture (option B)."""
     s = max(img.shape[1], img.shape[0]) / 800.0
     th = max(1, int(round(1.5 * s)))
-    blink = int(time.time() * 2) % 2 == 0
+    blink = steady or int(time.time() * 2) % 2 == 0
     for p in project(targets, own, geom, a):
         col = COLOURS[p["style"]]
         if p["style"] == "danger" and not blink:

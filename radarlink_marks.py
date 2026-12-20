@@ -693,13 +693,14 @@ def ellipse_px(g, count=48):
     return out
 
 
-def draw_marks(img, tracks, marks, fields, before=None):
-    """Zones, places, groups and tracks with their labels (window preview, burn-in).
+def draw_marks(img, tracks, marks, fields, before=None, steady=False):
+    """Zones, places, groups and tracks with their labels (window preview, burn-in). fields None: no labels.
+    steady: warning rings do not blink (a saved picture).
     before: a dict kept by the caller, so that labels stay where they were."""
     before = {} if before is None else before
     h, w = img.shape[:2]
     s = max(w, h) / 800.0
-    th, blink = max(1, int(round(1.5 * s))), int(time.time() * 2) % 2 == 0
+    th, blink = max(1, int(round(1.5 * s))), steady or int(time.time() * 2) % 2 == 0
     size, thin = 0.45 * s, max(1, int(round(s)))
     marks = marks or {"groups": [], "places": [], "zones": []}
 
@@ -740,9 +741,11 @@ def draw_marks(img, tracks, marks, fields, before=None):
             cv2.circle(img, (int(x), int(y)), int(r * 1.8), bgr(ring), th, cv2.LINE_AA)
         if (t["vx"], t["vy"]) != (t["x"], t["y"]):
             cv2.line(img, (int(x), int(y)), (int(t["vx"]), int(t["vy"])), col, th, cv2.LINE_AA)
-        lines = label_text(t, fields)
+        lines = label_text(t, fields) if fields is not None else []
         ly = y if not group else y - _top(t) - lh * len(lines) / 2   # the label of a group goes above its upper edge
         draw.append((t["id"], lines, x, ly, 1.4 * r, bgr(ring) if ring else col))
+    if fields is None:
+        draw = []
     for i, lines, x, y, r, col in draw:
         lw = max(cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, size, thin)[0][0] for line in lines) if lines else 0
         items.append((i, x, y, r, lw + 2, lh * len(lines)))

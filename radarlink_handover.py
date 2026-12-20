@@ -246,7 +246,7 @@ class Handover(threading.Thread):
                 raise ConnectionError(f"cannot reach {nb['url']} ({getattr(e, 'reason', e)})")
         else:
             if not self.link or not self.a.relay_on:
-                raise ConnectionError("the outward connection to the ops room relay is off")
+                raise ConnectionError("the connection to the operations room relay is off")
             self.link.post(nb["id"], data)
 
     def _flush(self):

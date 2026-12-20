@@ -20,4 +20,5 @@ security_log*.csv
 data_use.json*
 handover.json*
 /splash/
+/Credit_details/
 track_history*.csv

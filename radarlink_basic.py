@@ -4,10 +4,10 @@
 
 * basic screen  - what an ordinary user sees: capture device, start / stop, add track, snapshot,
                   full screen, operator, about. It uses the settings made by the admin.
-* admin login   - shows every setting. Same user list as the web pages. Back to basic on log out or
+* administrator sign-in   - shows every setting. Same user list as the web pages. Back to basic on log out or
                   after 10 minutes without use.
 * operator      - number, rank and name of the person on duty; optional, with an amber reminder.
-* full screen   - only the picture, with the data written over it and one line that hides itself.
+* full screen   - only the picture and one menu line at the top that hides itself; the user chooses what is written over it.
 
 The basic screen is used only once an admin with an own password exists, so nobody can be locked out.
 It keeps ordinary users away from the settings; it does not protect against someone who may edit the files
@@ -42,7 +42,7 @@ def cut(text, n):
 class BasicScreen:
     # ================================================================= basic bar
     def build_basic(self):
-        """The bar of the basic screen (the admin toolbar takes its place after the admin login)."""
+        """The bar of the basic screen (the admin toolbar takes its place after the administrator sign-in)."""
         ttk.Style(self).configure("Big.TButton", font=("Segoe UI", 11), padding=(9, 8), width=0)
         bar = self.basic_bar = ttk.Frame(self, padding=6)
         big = lambda text, cmd: ttk.Button(bar, text=text, command=cmd, style="Big.TButton")
@@ -50,20 +50,20 @@ class BasicScreen:
         self.bb_run = big("▶ Start", self.toggle_run); self.bb_run.pack(side="left", padx=(5, 0))
         self.bb_add = big("+ Track", self.trk_add_mode); self.bb_add.pack(side="left", padx=(5, 0))
         self.bb_mark = big("Mark ▾", self.mark_menu); self.bb_mark.pack(side="left", padx=(5, 0))
-        big("Snapshot", self.snapshot).pack(side="left", padx=(5, 0))
+        big("Snapshot ▾", self.snapshot_menu).pack(side="left", padx=(5, 0))
         big("⛶ Full screen", lambda: self.toggle_full(True)).pack(side="left", padx=(5, 0))
         self.bb_op = tk.Button(bar, font=("Segoe UI", 11), padx=9, pady=6, relief="groove", command=self.operator_dialog)
         self.bb_op.pack(side="left", padx=(5, 0))
         self.bb_state = tk.Label(bar, text=" STOPPED ", bg="#777", fg="white", font=("Segoe UI", 11, "bold"), pady=6)
         self.bb_state.pack(side="right")
-        big("Admin login", self.admin_login).pack(side="right", padx=(0, 6))
+        big("Administrator sign-in", self.admin_login).pack(side="right", padx=(0, 6))
         big("About", self.about_dialog).pack(side="right", padx=(0, 5))
         self.op_bg = self.bb_op.cget("bg")
 
         # the admin toolbar gets the operator and a way back
         self.ab_op = tk.Button(self.top_bar, relief="groove", padx=6, pady=1, command=self.operator_dialog)
         self.ab_op.pack(side="left", padx=(4, 0))
-        self.ab_out = ttk.Button(self.top_bar, text="Log out admin", command=self.logout_pressed)
+        self.ab_out = ttk.Button(self.top_bar, text="Sign out", command=self.logout_pressed)
 
         self.auth = racc.Authenticator(lambda: self.lists["users"],
                                        lambda ev, user, addr, how: self.seclog.add("admin " + ev + " at the radar PC", user, "radar PC"))
@@ -74,7 +74,6 @@ class BasicScreen:
         self.dev_names = []
         self.closed_alarms = set()
         self.full = False
-        self.fs_data = True
         self.build_fs_line()
         self.refresh_names()
 
@@ -98,6 +97,10 @@ class BasicScreen:
         else:
             self.show_panel(self.panel_open)
         self.show_mode_note()
+        self.alerts_reset()
+        self.show_address()
+        if not basic:
+            self.tell_address()
 
     def show_bars(self):
         """The bar that belongs to the mode, above the picture."""
@@ -112,16 +115,16 @@ class BasicScreen:
         if not self.v["basic_on"].get():
             t = "Off: this window always shows every setting."
         elif self.own_admins():
-            t = "On: RadarLink opens in the basic screen; settings need the admin login."
+            t = "On: RadarLink opens in the basic screen; settings need the administrator sign-in."
         else:
-            t = "Waiting: press Log out admin to set your own admin password. Until then every setting is shown."
+            t = "Waiting: press Sign out to set your own administrator password. Until then every setting is shown."
         self.lbl_basic.config(text=t)
 
-    # ================================================================= admin login
+    # ================================================================= administrator sign-in
     def admin_login(self):
         if self.mode == "admin":
             return
-        d = tk.Toplevel(self); d.title("Admin login"); d.transient(self); d.resizable(False, False)
+        d = tk.Toplevel(self); d.title("Administrator sign-in"); d.transient(self); d.resizable(False, False)
         f = ttk.Frame(d, padding=14); f.pack()
         vn, vp = tk.StringVar(), tk.StringVar()
         ttk.Label(f, text="User name").grid(row=0, column=0, sticky="w")
@@ -145,10 +148,10 @@ class BasicScreen:
                 d.destroy()
                 self.admin_name = user["name"]
                 self.used(); self.set_mode("admin")
-                self.operators.log("admin login", user["name"])
+                self.operators.log("administrator sign-in", user["name"])
                 self.set_status(f"Signed in as {user['name']}"); return
-            msg.config(text="Too many wrong passwords. Wait 5 minutes." if why == "locked" else
-                       "This account is not an admin." if user else "Wrong user name or password.")
+            msg.config(text="Too many wrong passwords. Try again in 5 minutes." if why == "locked" else
+                       "This account is not an administrator." if user else "Wrong user name or password.")
             ok.config(state="normal"); vp.set(""); ep.focus_set()
 
         def go(_=None):
@@ -158,7 +161,7 @@ class BasicScreen:
             h = "Basic " + base64.b64encode(f"{vn.get().strip()}:{vp.get()}".encode()).decode()
             threading.Thread(target=work, args=(h,), daemon=True).start()
             wait()
-        ok = ttk.Button(bf, text="Log in", command=go); ok.pack(side="left", padx=4)
+        ok = ttk.Button(bf, text="Sign in", command=go); ok.pack(side="left", padx=4)
         ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="left")
         d.bind("<Return>", go); d.bind("<Escape>", lambda e: d.destroy())
         self.place_dialog(d); en.focus_set(); d.grab_set()
@@ -167,22 +170,22 @@ class BasicScreen:
         """Log out; the first time this also sets the admin password, as nobody could log in again without one."""
         if not self.own_admins():
             u = next(iter(racc.admins(self.lists["users"])), None)
-            if not messagebox.askyesno(APP, "Before the first log out, set your own admin password. You will need it to "
+            if not messagebox.askyesno(APP, "Before the first sign-out, set your own administrator password. You will need it to "
                                             "open the settings again.\n\nSet it now?"):
                 return
-            r = self.user_dialog(f"Admin password for user '{u['name']}'" if u else "Add the admin user",
+            r = self.user_dialog(f"Administrator password for user '{u['name']}'" if u else "Add the administrator",
                                  name=u["name"] if u else None, role=None if u else "admin")
             if not r:
                 return
             if u:
                 racc.set_password(u, r["password"])
             elif r["role"] != "admin" or any(x["name"].lower() == r["name"].lower() for x in self.lists["users"]):
-                messagebox.showerror(APP, "Use a new user name and the role admin."); return
+                messagebox.showerror(APP, "Use a new user name and the role admin (administrator)."); return
             else:
                 self.lists["users"].append(racc.make_user(r["name"], r["password"], "admin"))
-            self.users_changed("Admin password set")
+            self.users_changed("Administrator password set")
         if not self.v["basic_on"].get():
-            if not messagebox.askyesno(APP, "The basic screen is turned off. Turn it on and log out?"):
+            if not messagebox.askyesno(APP, "The basic screen is turned off. Turn it on and sign out?"):
                 return
             self.v["basic_on"].set(True)
         self.admin_logout()
@@ -205,7 +208,7 @@ class BasicScreen:
         self.sec("admin log out at the radar PC", "10 minutes without use" if idle else "")
         self.admin_name = ""
         self.set_mode("basic")
-        self.set_status("Admin logged out after 10 minutes without use" if idle else "Admin logged out")
+        self.set_status("Administrator signed out after 10 minutes without use" if idle else "Administrator signed out")
 
     # ================================================================= capture device
     def refresh_names(self):
@@ -280,7 +283,7 @@ class BasicScreen:
         self.cancel_mode()
         self.trk_mode = "add"
         self.canvas.config(cursor="crosshair")
-        self.trk_hint.config(text="Touch the target on the picture to start a track (Esc cancels)", font=("Segoe UI", 12, "bold"))
+        self.trk_hint.config(text="Touch the target on the picture to start a track (Esc: cancel)", font=("Segoe UI", 12, "bold"))
         if not self.full:
             self.trk_hint.pack(side="top", fill="x", before=self.canvas)
 
@@ -380,7 +383,7 @@ class BasicScreen:
         bf = ttk.Frame(f); bf.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Button(bf, text="Select", style="Big.TButton", command=use).pack(side="left")
         ttk.Button(bf, text="New operator…", style="Big.TButton", command=new).pack(side="left", padx=5)
-        ttk.Button(bf, text="Correct…", style="Big.TButton", command=edit).pack(side="left")
+        ttk.Button(bf, text="Edit…", style="Big.TButton", command=edit).pack(side="left")
         if self.mode == "admin":
             ttk.Button(bf, text="Delete", style="Big.TButton", command=delete).pack(side="left", padx=(5, 0))
             if self.pin_needed():
@@ -392,7 +395,7 @@ class BasicScreen:
 
     def operator_form(self, parent, o=None):
         """New operator, or correct rank / name of o. Returns the saved operator or None."""
-        d = tk.Toplevel(parent); d.title("Correct operator" if o else "New operator"); d.transient(parent)
+        d = tk.Toplevel(parent); d.title("Edit operator" if o else "New operator"); d.transient(parent)
         d.resizable(False, False)
         f = ttk.Frame(d, padding=14); f.pack()
         o0 = o or {"number": "", "rank": "", "name": ""}
@@ -436,7 +439,7 @@ class BasicScreen:
         t.tag_config("big", font=("Segoe UI", 15, "bold"), foreground="#2e7d32")
         t.image_create("end", image=self.about_photo); t.insert("end", "\n")
         t.insert("end", f"{APP}  v{about.VERSION}\n", "big")
-        t.insert("end", f"{about.DESIGNED_BY}\n{about.COPYRIGHT}\n")
+        t.insert("end", f"{about.DESIGNED_BY}\n{about.ROLE}\n" + "".join(f"{k}: {v}\n" for k, v in about.CONTACT) + f"{about.COPYRIGHT}\n")
         for title, paras in about.GUIDE:
             t.insert("end", title + "\n", "h")
             t.insert("end", "\n\n".join(paras) + "\n")
@@ -455,22 +458,32 @@ class BasicScreen:
 
     # ================================================================= full screen
     def build_fs_line(self):
-        """The one line at the bottom of the full screen; it hides after a few seconds."""
+        """The menu line at the top of the full screen; it hides after a few seconds."""
         ln = self.fs_line = tk.Frame(self.canvas, bg="#10241a")
         self.fs_btn = {}
         for key, text, cmd in (("add", "+ Track", self.trk_add_mode), ("mark", "Mark", self.mark_menu), ("range", "Range", self.range_menu), ("silence", "Silence", self.close_alarms),
                                ("out", " − ", lambda: self.zoom_by(1 / 1.25)), ("fit", "Fit", self.zoom_fit),
-                               ("in", " + ", lambda: self.zoom_by(1.25)), ("data", "Data off", self.fs_toggle_data),
+                               ("in", " + ", lambda: self.zoom_by(1.25)), ("view", "Show / Hide", self.view_menu),
                                ("op", "Operator", self.operator_dialog), ("exit", "Exit full screen", lambda: self.toggle_full(False))):
             b = tk.Button(ln, text=text, command=cmd, font=("Segoe UI", 12), bg="#1b3a2a", fg="#dff5e6", bd=0,
                           activebackground="#2f6a4a", activeforeground="white", padx=14, pady=5)
-            b.pack(side="left", padx=2, pady=2)
             self.fs_btn[key] = b
+        self.fs_buttons()
         self.fs_x = tk.Button(self.canvas, text="✕", command=self.close_alarms, font=("Segoe UI", 12, "bold"), bd=0,
                               bg="#8a1010", fg="white", activebackground="#c62828", activeforeground="white", padx=10)
         self.fs_awake = 0.0
         self.canvas.bind("<Motion>", self.fs_wake, add="+")
         self.canvas.bind("<ButtonPress-1>", self.fs_wake, add="+")
+
+    def fs_buttons(self):
+        """The buttons in their order; Silence only while alerts are on. Narrower on a small screen."""
+        small = self.winfo_screenwidth() < 1100
+        for b in self.fs_btn.values():
+            b.pack_forget()
+        for key, b in self.fs_btn.items():
+            b.config(font=("Segoe UI", 10 if small else 12), padx=7 if small else 14)
+            if key != "silence" or self.alert_msg:
+                b.pack(side="left", padx=1 if small else 2, pady=2)
 
     def fs_wake(self, e=None):
         at = self.winfo_pointerxy()
@@ -479,11 +492,7 @@ class BasicScreen:
         self.fs_at = at
         self.fs_awake = time.time()
         if self.full and not self.fs_line.winfo_ismapped():
-            self.fs_line.place(relx=0.5, rely=1.0, anchor="s")
-
-    def fs_toggle_data(self):
-        self.fs_data = not self.fs_data
-        self.fs_btn["data"].config(text="Data off" if self.fs_data else "Data on")
+            self.fs_line.place(relx=0.5, y=0, anchor="n")
 
     def toggle_full(self, on=None):
         on = not self.full if on is None else bool(on)
@@ -513,17 +522,21 @@ class BasicScreen:
         self.zoom_fit()
 
     def fs_texts(self, ok):
-        """[(corner, [(text, colour), ...])] written over the full-screen picture. Alarms always show."""
+        """[(corner, [(text, colour), ...])] written over the full-screen picture, as chosen in Show / Hide.
+        A lost signal and "Alerts off" always show."""
         g, out = self.g, []
         op = self.operators.duty
         tracks = g.marks(trail=False)["groups"] + g.track_list(trail=False) if g and g.tracker else []
-        alarms = self.open_alarms(g.tracker.snapshot()[1]) if g and g.tracker else []
-        if self.fs_data:
+        alarms = self.open_alarms(g.tracker.snapshot()[1]) if g and g.tracker and self.alert_msg else []
+        state = ("LIVE", "#6ee08f") if ok else ("NO SIGNAL", "#ff7b7b") if g else ("STOPPED", "#ffc04d")
+        quiet = [] if self.alert_msg else [("Alerts off", "#ffc04d")]
+        if not self.view_on["info"] and (quiet or not ok):
+            out.append(("ne", ([] if ok else [state]) + quiet))
+        if self.view_on["info"]:
             out.append(("nw", [(self.v["site_name"].get() or APP, "#dff5e6"),
                                (f"Operator: {rops.short(op)}", "#dff5e6") if op else ("⚠ No operator selected", "#ffc04d")]))
             now = rs.local_time(time.time(), g.a) if g else time.strftime("%Y-%m-%d %H:%M:%S")
-            state = ("LIVE", "#6ee08f") if ok else ("NO SIGNAL", "#ff7b7b") if g else ("STOPPED", "#ffc04d")
-            out.append(("ne", [(now, "#ffffff"), state]))
+            out.append(("ne", [(now, "#ffffff"), state] + quiet))
             if g:
                 geom = g.geometry() if g.out_size[0] else {}
                 own = g.hub.state.snapshot_targets()[1] if g.hub else {}
@@ -533,22 +546,23 @@ class BasicScreen:
                 if own:
                     crs = own.get("crs") if own.get("crs") is not None else own.get("cog")
                     spd = own.get("spd") if own.get("spd") is not None else own.get("sog")
-                    rows.append(f"Own ship  hdg {num(own.get('hdg'))}°  crs {num(crs)}°  {num(spd)} kn")
+                    rows.append(f"Own ship  heading {num(own.get('hdg'))}°  course {num(crs)}°  {num(spd)} kn")
                     if own.get("lat") is not None and own.get("lon") is not None:
                         rows.append(f"Position {own['lat']:.4f}, {own['lon']:.4f}")
                     if own.get("age_s", 0) > 10:
                         rows.append(f"Own ship data is {own['age_s']:.0f} s old")
                 out.append(("sw", [(r, "#dff5e6") for r in rows]))
-                if tracks:
-                    rows = []
-                    for t in tracks[:12]:
-                        col = "#ffc04d" if t["state"] != "tracking" else "#ff7b7b" if t["danger"] else "#8fd8ff"
-                        s = (f"{cut(t['name'], 14)}{' (' + str(t['count']) + ')' if 'kind' in t else ''}   {num(t['brg'])}°  {num(t['dist'], 2)} NM   {num(t['spd'])} kn  "
-                             f"{num(t['crs'])}°   CPA {num(t['cpa'], 2)} / {num(t['tcpa'])} min")
-                        rows.append((s + ("" if t["state"] == "tracking" and t["quality"] != "estimated" else f"   {t['state'].upper() if t['state'] != 'tracking' else 'EST'}"), col))
-                    if len(tracks) > 12:
-                        rows.append((f"and {len(tracks) - 12} more", "#dff5e6"))
-                    out.append(("se", rows))
+        if self.view_on["list"] and tracks:
+            num = lambda v, d=1: "-" if v is None else f"{v:.{d}f}"
+            rows = []
+            for t in tracks[:12]:
+                col = "#ffc04d" if t["state"] != "tracking" else "#ff7b7b" if t["danger"] else "#8fd8ff"
+                s = (f"{cut(t['name'], 14)}{' (' + str(t['count']) + ')' if 'kind' in t else ''}   {num(t['brg'])}°  {num(t['dist'], 2)} NM   {num(t['spd'])} kn  "
+                     f"{num(t['crs'])}°   CPA {num(t['cpa'], 2)} / {num(t['tcpa'])} min")
+                rows.append((s + ("" if t["state"] == "tracking" and t["quality"] != "estimated" else f"   {t['state'].upper() if t['state'] != 'tracking' else 'EST'}"), col))
+            if len(tracks) > 12:
+                rows.append((f"and {len(tracks) - 12} more", "#dff5e6"))
+            out.append(("se", rows))
         top = [(line, "#ffffff") for line in rtrk.alarm_lines(alarms)[:4]]
         if top:
             ring = any(a["active"] and not a["acked"] for a in alarms)
@@ -561,8 +575,10 @@ class BasicScreen:
         """Write the texts on the canvas; returns the areas to darken: [(x0, y0, x1, y1, BGR or None)]."""
         c = self.canvas
         c.delete("fs")
-        cw, ch, areas, y_top = c.winfo_width(), c.winfo_height(), [], 10
-        foot = 52 if self.fs_line.winfo_ismapped() else 10
+        cw, ch, areas = c.winfo_width(), c.winfo_height(), []
+        top = self.fs_line.winfo_reqheight() + 10 if self.fs_line.winfo_ismapped() else 10      # below the menu line
+        y_top, foot = top, 10
+        low = 40 if self.g and self.g.a.timestamp else foot                                       # above the time in the video
         close_at = None
         for corner, rows in self.fs_texts(ok):
             font = FS_BOLD if corner in ("alarm", "quiet", "hint") else FS_FONT
@@ -572,7 +588,7 @@ class BasicScreen:
             h = c.bbox(items[-1])[3]
             mid = corner in ("alarm", "quiet", "hint")
             x = (cw - w) // 2 if mid else 18 if corner[1] == "w" else cw - w - 18
-            y = y_top if mid else 12 if corner[0] == "n" else ch - h - foot
+            y = y_top if mid else top + 2 if corner[0] == "n" else ch - h - (low if corner[1] == "w" else foot)
             if mid:
                 y_top += h + 18
             if corner in ("alarm", "quiet"):

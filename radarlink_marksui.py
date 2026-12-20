@@ -20,7 +20,7 @@ WHO = "radar PC"
 GRAB = 16                    # screen pixels round a handle that can be caught (fingers are wide)
 HINTS = {"shape": "Draw across the echoes. Then drag the points to change size and angle, the middle to move it",
          "corners": "Click the corners of the guard zone, then press Done",
-         "place": "Click the place on the picture (Esc cancels)"}
+         "place": "Click the place on the picture (Esc: cancel)"}
 
 
 class MarksUI:
@@ -54,9 +54,9 @@ class MarksUI:
         for k, text in rmk.LABEL_FIELDS.items():
             v = self.lab_vars[k] = tk.BooleanVar(value=k in self.lists["label_fields"])
             lab.add_checkbutton(label=text, variable=v, command=self.labels_changed)
-        m.add_cascade(label="Labels show", menu=lab)
+        m.add_cascade(label="Choose labels", menu=lab)
         m.add_command(label="Places and guard zones…", command=self.marks_dialog)
-        m.add_command(label="Save the history for Excel…", command=self.history_save)
+        m.add_command(label="Save track history (CSV)…", command=self.history_save)
         m.tk_popup(*self.winfo_pointerxy())
 
     def labels_changed(self):
@@ -240,7 +240,7 @@ class MarksUI:
             m.add_command(label="Move, resize or turn…", command=lambda: self.trk_reclick(d["id"]))
             if d["state"] != "tracking":
                 m.add_command(label="Confirm", command=lambda: self.trk_do(lambda k: k.confirm(d["id"], WHO)))
-            m.add_command(label="Drop group", command=lambda: self.trk_drop(d["id"]))
+            m.add_command(label="Delete group", command=lambda: self.trk_drop(d["id"]))
         else:
             m.add_command(label=f"{d['id']} {d['name']}", state="disabled")
             m.add_command(label="Rename place…", command=lambda: self.place_rename(d))
@@ -311,7 +311,7 @@ class MarksUI:
             ttk.Label(f, text="Targets").grid(row=row, column=0, sticky="w")
             cf = ttk.Frame(f); cf.grid(row=row, column=1, sticky="w", padx=(10, 0), pady=4)
             ttk.Entry(cf, textvariable=v["count"], width=6, font=fnt).pack(side="left")
-            ttk.Label(cf, text="empty = counted by RadarLink", foreground="#555").pack(side="left", padx=6)
+            ttk.Label(cf, text="empty: counted by RadarLink", foreground="#555").pack(side="left", padx=6)
             kf = ttk.Frame(f); kf.grid(row=row + 1, column=1, sticky="w", padx=(10, 0))
             ttk.Radiobutton(kf, text="Follows its echoes", variable=v["kind"], value="moving").pack(anchor="w")
             ttk.Radiobutton(kf, text="Stays in place", variable=v["kind"], value="fixed").pack(anchor="w")
@@ -332,10 +332,10 @@ class MarksUI:
         name, mode, on = tk.StringVar(value=z["name"]), tk.StringVar(value=z["mode"]), tk.BooleanVar(value=z["on"])
         ttk.Label(f, text="Name").grid(row=0, column=0, sticky="w")
         e = ttk.Entry(f, textvariable=name, width=26, font=("Segoe UI", 12)); e.grid(row=0, column=1, pady=4, padx=(10, 0))
-        ttk.Radiobutton(f, text="Alarm when a track or group enters", variable=mode, value="enter").grid(row=1, column=1, sticky="w", padx=(10, 0))
-        ttk.Radiobutton(f, text="Alarm when a track or group leaves", variable=mode, value="leave").grid(row=2, column=1, sticky="w", padx=(10, 0))
+        ttk.Radiobutton(f, text="Alert when a track or group enters", variable=mode, value="enter").grid(row=1, column=1, sticky="w", padx=(10, 0))
+        ttk.Radiobutton(f, text="Alert when a track or group leaves", variable=mode, value="leave").grid(row=2, column=1, sticky="w", padx=(10, 0))
         ttk.Checkbutton(f, text="Switched on", variable=on).grid(row=3, column=1, sticky="w", padx=(10, 0), pady=(4, 0))
-        ttk.Label(f, text="Ships without a track give no alarm.", foreground="#555").grid(row=4, column=1, sticky="w", padx=(10, 0))
+        ttk.Label(f, text="Ships without a track give no alert.", foreground="#555").grid(row=4, column=1, sticky="w", padx=(10, 0))
         k = self.tracker
         self.run_form(d, f, msg, 5, lambda: k.mark_edit(zid, WHO, name.get(), mode.get(), on.get()),
                       (lambda: self.trk_do(lambda q: q.mark_drop(zid, WHO))) if new else None, e)

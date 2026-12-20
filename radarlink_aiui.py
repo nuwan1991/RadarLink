@@ -26,17 +26,16 @@ class AIUI:
         t = self.settings_tab(nb, "AI")
         r = 0
         self.check(t, r, "Show AI suggestions", "ai_on", cfg); r += 1
-        ttk.Label(t, text="When at least").grid(row=r, column=0, sticky="w")
+        ttk.Label(t, text="Minimum certainty (%)").grid(row=r, column=0, sticky="w")
         f = ttk.Frame(t); f.grid(row=r, column=1, columnspan=2, sticky="w"); r += 1
         ttk.Entry(f, width=5, textvariable=self.var("ai_min_sure", cfg)).pack(side="left")
-        ttk.Label(f, text="% sure").pack(side="left", padx=4)
         ttk.Button(t, text="Apply", command=lambda: self.apply_live(("ai_on", "ai_min_sure"), "AI")).grid(row=r, column=0, sticky="w", pady=4); r += 1
         self.lbl_ai = ttk.Label(t, text="", foreground="#333", wraplength=300, justify="left")
         self.lbl_ai.grid(row=r, column=0, columnspan=3, sticky="w", pady=4); r += 1
         bf = ttk.Frame(t); bf.grid(row=r, column=0, columnspan=3, sticky="w", pady=2); r += 1
         ttk.Button(bf, text="Approve…", command=self.ai_approve).pack(side="left")
         ttk.Button(bf, text="Open folder", command=self.ai_open).pack(side="left", padx=4)
-        ttk.Button(bf, text="Put example", command=self.ai_example).pack(side="left")
+        ttk.Button(bf, text="Add the example", command=self.ai_example).pack(side="left")
         self.note(t, r, "The AI only suggests targets (dashed square). An operator accepts or rejects each one "
                         "(right-click). Tracking never depends on it.\n\nPut the AI in the folder, then Approve. "
                         "When any file in it changes, the AI stops until it is approved again. A program can do "
@@ -130,7 +129,7 @@ class AIUI:
         return None
 
     def ai_menu(self, m, a):
-        m.add_command(label=f"AI suggestion {a['id']} ({a['sure']} % sure)", state="disabled")
+        m.add_command(label=f"AI suggestion {a['id']} ({a['sure']} % certain)", state="disabled")
         m.add_command(label="Accept: start a track…", command=lambda: self.ai_accept(a["id"]))
         m.add_command(label="Reject", command=lambda: self.trk_do(lambda k: self.g.ai_reject(a["id"], "radar PC")))
 
@@ -211,7 +210,7 @@ class AIUI:
                        f"AI suggestions where there was no track: {rep['not_a_track']}\n"
                        f"(some may be real ships nobody tracked)\n"
                        f"Time per picture: {rep['ms_mean']} ms on average, {rep['ms_max']} ms at most\n\n"
-                       "Save the details for Excel?")
+                       "Save the details (CSV)?")
                 if messagebox.askyesno(APP, msg):
                     p = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="ai_test.csv", filetypes=[("CSV", "*.csv")])
                     if p:

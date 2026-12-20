@@ -194,6 +194,21 @@ def tk_image(master, img):
     return tk.PhotoImage(master=master, data=b"P6 %d %d 255\n" % (w, h) + cv2.cvtColor(img, cv2.COLOR_BGR2RGB).tobytes())
 
 
+def main_display():
+    """(left, top, right, bottom) of the main display without the taskbar, as Windows has it now; None elsewhere."""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0) and r.right > r.left and r.bottom > r.top:
+            return r.left, r.top, r.right, r.bottom
+    except (OSError, AttributeError, ImportError):
+        pass
+    return None
+
+
 class Splash(tk.Toplevel):
     """steps() -> (list of (text, done), problem text). Closes when every step is done (or after 10 s),
     or on a click; then on_close is called once."""
@@ -227,12 +242,17 @@ class Splash(tk.Toplevel):
         c.create_rectangle(self.x0, y, self.x1, y + 3, fill="#173a25", width=0)
         self.bar = c.create_rectangle(self.x0, y, self.x0, y + 3, fill=GREEN, width=0)
         self.photo = tk_image(self, self._photo())
-        c.create_image(W // 2 - 168, 490, image=self.photo)
-        c.create_text(W // 2 - 132, 481, anchor="w", text=about.DESIGNED_BY, font=("Segoe UI", 11, "bold"), fill=TEXT)
-        c.create_text(W // 2 - 132, 502, anchor="w", text=f"Version {about.VERSION}  ·  {about.COPYRIGHT}",
-                      font=("Segoe UI", 8), fill=DIM)
-        self.drawn = 0.0
-        self.geometry(f"+{(self.winfo_screenwidth() - W) // 2}+{max(0, (self.winfo_screenheight() - H) // 2 - 20)}")
+        pic = c.create_image(0, 490, image=self.photo)                       # photo and texts: centred as one group
+        texts = [c.create_text(0, 481, anchor="w", text=about.DESIGNED_BY, font=("Segoe UI", 11, "bold"), fill=TEXT),
+                 c.create_text(0, 502, anchor="w", text=f"Version {about.VERSION}  ·  {about.COPYRIGHT}",
+                               font=("Segoe UI", 8), fill=DIM)]
+        ph, gap, tw = self.photo.width(), 12, max(c.bbox(i)[2] - c.bbox(i)[0] for i in texts)
+        left = (W - ph - gap - tw) // 2
+        c.move(pic, left + ph // 2, 0)
+        for i in texts:
+            c.move(i, left + ph + gap, 0)
+        self.drawn, self.at = 0.0, None
+        self.centre()
         self.attributes("-topmost", True)
         c.bind("<Button-1>", lambda _: self.close())
         self.bind("<Escape>", lambda _: self.close())
@@ -251,7 +271,18 @@ class Splash(tk.Toplevel):
         cv2.circle(out, (n // 2, n // 2), n // 2 - 1, (88, 138, 60), 1, cv2.LINE_AA)
         return out
 
+    def centre(self):
+        """In the middle of the main display. Looked at again while it shows: when RadarLink starts with Windows, the
+        display may get its final size (or scaling) a moment later."""
+        area = main_display() or (0, 0, self.winfo_screenwidth(), self.winfo_screenheight())
+        if area != self.at:
+            self.at = area
+            x0, y0, x1, y1 = area
+            self.geometry(f"{W + 2}x{H + 2}+{x0 + (x1 - x0 - W) // 2}+{y0 + (y1 - y0 - H) // 2}")
+
     def tick(self):
+        if not self.closed:
+            self.centre()
         if self.draw():
             took = time.time() - self.drawn                       # slow PC: always leave time for the rest
             self.after(max(33, int(took * 1500)), self.tick)

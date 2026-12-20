@@ -12,9 +12,14 @@ Needs:  python -m pip install pyinstaller   and the release signing key, which i
 repository (default %USERPROFILE%\\.radarlink\\release_signing.key). Keep a backup of that key: without
 it, installed sites cannot accept further updates and need a fresh install from a new key.
 
+Also needed, and never committed (the repository is public): Credit_details\\contact.json (the designer's contact
+details) and Credit_details\\photo.png (the photo, square). They are put into the programs.
+
+numpy must be older than 2.4: later versions do not start on processors without SSE4.2 (for example Pentium E5400).
+
     python build_release.py [--key PATH] [--skip-app]
 """
-import argparse, os, shutil, subprocess, sys, zipfile
+import argparse, os, shutil, struct, subprocess, sys, zipfile
 
 import radarlink_about as about
 import radarlink_release as rel
@@ -23,6 +28,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "release")
 WORK = os.path.join(HERE, "build")
 APP_DIR = os.path.join(OUT, "app", "RadarLink")
+
+
+def credit_files():
+    """The private photo and contact details that go into the programs."""
+    folder = os.path.join(HERE, "Credit_details")
+    photo, contact = os.path.join(folder, "photo.png"), os.path.join(folder, "contact.json")
+    if not os.path.isfile(photo) or not about.read_contact(folder):
+        raise SystemExit("Credit_details\\photo.png or Credit_details\\contact.json is missing or damaged: "
+                         "the programs would show example details. See the top of build_release.py.")
+    with open(photo, "rb") as f:
+        head = f.read(24)
+    w, h = struct.unpack(">II", head[16:24]) if head[:8] == b"\x89PNG\r\n\x1a\n" else (0, 1)
+    if w != h or not 128 <= w <= 1024:
+        raise SystemExit("Credit_details\\photo.png must be a square PNG of 128 to 1024 pixels")
+    return photo, contact
+
+
+def check_numpy():
+    import numpy
+    if tuple(int(x) for x in numpy.__version__.split(".")[:2]) >= (2, 4):
+        raise SystemExit(f"numpy {numpy.__version__} does not run on older processors. Build with: pip install \"numpy>=2.0,<2.4\"")
 
 
 def pyinstaller(*args):
@@ -49,12 +75,15 @@ def main():
     a = p.parse_args()
     v = about.VERSION
     rel.load_private_key(a.key)                       # fail early if the key is missing or wrong
+    check_numpy()
+    credit = credit_files()
     os.makedirs(OUT, exist_ok=True)
 
     site_ico, relay_ico = make_icon("icon"), make_icon("icon_relay")
     common = ["--windowed", "--hidden-import", "serial.tools.list_ports", "--exclude-module", "pyvirtualcam",
               "--icon", site_ico, "--icon", relay_ico,           # 0 = RadarLink, 1 = RadarLink Relay
-              "--add-data", f"{os.path.join(HERE, 'assets')}{os.pathsep}assets"]
+              "--add-data", f"{os.path.join(HERE, 'assets')}{os.pathsep}assets",
+              *[x for f in credit for x in ("--add-data", f"{f}{os.pathsep}credit")]]
     if not a.skip_app:
         shutil.rmtree(os.path.join(OUT, "app"), ignore_errors=True)
         pyinstaller("--onedir", "--name", "RadarLink", *common,

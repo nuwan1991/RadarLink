@@ -28,7 +28,7 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
                      POST {action: add|move|edit|confirm|drop|silence, ...} - logged-in operators only
   /api/targets, /api/nmea, /nmea/raw   radar serial data (radarlink_serial.py)
 """
-import argparse, datetime, ipaddress, json, os, socket, ssl, sys, threading, time
+import argparse, datetime, ipaddress, json, os, re, socket, ssl, sys, threading, time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -36,6 +36,7 @@ import cv2
 import numpy as np
 
 import radarlink_about as about
+import radarlink_addr as raddr
 import radarlink_accounts as racc
 import radarlink_handover as rho
 import radarlink_live as rlive
@@ -64,9 +65,9 @@ def utc_iso(t):
 
 
 def local_time(t, a):
-    """Time in the configured zone (default Sri Lanka, UTC+05:30), e.g. '2026-12-10 11:34:05 SLST'."""
+    """Time in the configured zone (default Sri Lanka, UTC+05:30), e.g. '2026-12-10 11:34:05', with the label if one is set."""
     tz = datetime.timezone(datetime.timedelta(minutes=round(a.tz_offset_h * 60)))
-    return datetime.datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d %H:%M:%S ") + (a.tz_label or "")
+    return (datetime.datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d %H:%M:%S ") + (a.tz_label or "")).rstrip()
 
 
 class Grabber(threading.Thread):
@@ -151,6 +152,21 @@ class Grabber(threading.Thread):
             if a.burn_overlay and self.tracker:
                 rmk.draw_marks(burned, self.track_list(), self.marks(), a.label_fields, self.spots)
         return out, burned
+
+    def snapshot_frame(self, labels, shown=None):
+        """The picture for a snapshot: with everything that is drawn on the display, or the radar picture only.
+        The live picture of the viewers is not changed. shown: the label fields, when the screen has its own choice."""
+        frame = self.clean_frame
+        if frame is None or not labels:
+            return frame
+        out = frame.copy()
+        if self.hub:
+            targets, own = self.hub.state.snapshot_targets()
+            if targets:
+                ov.draw_overlay(out, targets, own, self.geometry(), self.a, steady=True)
+        if self.tracker:
+            rmk.draw_marks(out, self.track_list(), self.marks(), self.a.label_fields if shown is None else shown, dict(self.spots), steady=True)
+        return out
 
     def track_list(self, trail=True):
         """Manual tracks with bearing, distance, course, speed, CPA and position."""
@@ -298,6 +314,7 @@ def effective_geometry(a, hub, out_w, out_h):
 # ---------------------------------------------------------------- settings
 # key: (type, min or choices or validator, max, effect)
 # effect: live = applies at once, reopen = capture device re-opened, serial = serial port re-opened
+ALERTS = ("off", "message", "full")                    # how alerts start on a screen: none, message only, message and sound
 SPEC = {
     "device": (int, 0, 20, "reopen"), "width": (int, 160, 4096, "reopen"),
     "height": (int, 120, 4096, "reopen"), "mjpg": (bool, None, None, "reopen"),
@@ -327,6 +344,7 @@ SPEC = {
     "link_max": (str, rlive.LEVELS, None, "live"), "data_limit_gb": (float, 0, 100000, "live"),
     "ho_wait_min": (int, rho.WAITS[0], rho.WAITS[1], "live"),
     "alarms_to_oceaneye": (bool, None, None, "live"),
+    "alert_pc": (str, ALERTS, None, "live"), "alert_oper": (str, ALERTS, None, "live"), "alert_view": (str, ALERTS, None, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
     "serial_on": (bool, None, None, "serial"), "serial_port": (str, None, None, "serial"),
@@ -341,7 +359,7 @@ DEFAULTS = {
     "png_on": False, "png_colours": 16, "png_palette": [],
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "serial_port": "", "serial_baud": 38400, "nmea_port": 10110, "config_path": None,
-    "tz_offset_h": 5.5, "tz_label": "SLST",
+    "tz_offset_h": 5.5, "tz_label": "", "alert_pc": "off", "alert_oper": "off", "alert_view": "off",
     "rec_on": True, "rec_interval": 30, "rec_max_gb": 5.0, "rec_dir": None,
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
     "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "ai_on": False, "ai_min_sure": 50, "ai_approved": {}, "ai_dir": None, "alarms_to_oceaneye": False, "tracks_path": None,
@@ -440,6 +458,7 @@ def current_settings(a):
             "login_idle_min": a.login_idle_min, "login_max_h": a.login_max_h,
             "link_max": a.link_max, "data_limit_gb": a.data_limit_gb, "ho_wait_min": a.ho_wait_min,
             "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
+            "alert_pc": a.alert_pc, "alert_oper": a.alert_oper, "alert_view": a.alert_view,
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
             "serial_baud": a.serial_baud}
@@ -692,7 +711,7 @@ def make_handler(grabber, args, stats):
         def history(self, tid):
             """History of the tracks for Excel. It names the operators, so only for signed-in operators."""
             if not args.users:
-                self.send_json({"error": "The history names the operators - turn on 'Require login' in the RadarLink window"}, 403); return
+                self.send_json({"error": "The history names the operators - turn on 'Require sign-in' in the RadarLink window"}, 403); return
             if not self.need("operator") or not grabber.tracker:
                 return
             name = rrec.local_dt(time.time(), args.tz_offset_h).strftime("track_history_%Y%m%d_%H%M%S.csv")
@@ -829,7 +848,7 @@ def make_handler(grabber, args, stats):
                 self.send_json({"error": "Tracking is not available"}, 404); return
             if not args.users:
                 self.send_json({"error": "Only logged-in operators can change tracks - turn on "
-                                         "'Require login' in the RadarLink window"}, 403); return
+                                         "'Require sign-in' in the RadarLink window"}, 403); return
             if not self.need("operator"):
                 return
             who = f"{self.who['name']}@{self.peer().removeprefix('::ffff:')}"
@@ -959,8 +978,13 @@ def make_handler(grabber, args, stats):
                     self.send_body(web.control(), "text/html; charset=utf-8")
             elif path == "/api/me":
                 self.send_json({"login": bool(args.users), "name": self.who["name"], "role": self.who["role"],
-                                "https": self.secure(), "session": bool(self.who.get("session")),
+                                "https": self.secure(), "session": bool(self.who.get("session")), "site": args.site_name,
                                 "roles": list(racc.ROLES)})
+            elif path == "/qr.png":                          # QR code of the address the viewer itself is using
+                text = q.get("u", [""])[0]
+                if not re.fullmatch(r"https?://[A-Za-z0-9.\-:\[\]]{1,120}/?", text):
+                    self.send_error(400); return
+                self.send_body(cv2.imencode(".png", raddr.qr(text))[1].tobytes(), "image/png")
             elif path == "/playback":
                 self.send_body(web.playback(), "text/html; charset=utf-8")
             elif path.startswith("/api/rec/") or path.startswith("/rec/"):
@@ -999,6 +1023,7 @@ def make_handler(grabber, args, stats):
                                 "handover": stats["handover"].screen(geom, own, tracks) if stats.get("handover") and w else {"on": False},
                                 "tracks": self.tracks_out(tracks), "alarms": alarms,
                                 "duty": self.duty(), "login": bool(args.users),
+                                "alert_start": args.alert_oper if self.operator() else args.alert_view,
                                 "operator": self.operator(), "user": self.who["name"],
                                 "points": ov.project(targets, own, geom, args) if w else [],
                                 "targets": targets, "own": own,
@@ -1044,7 +1069,11 @@ def make_handler(grabber, args, stats):
                     ok, buf = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     self.send_body(buf.tobytes(), "image/jpeg"); return
                 want_png = q.get("fmt") == ["png"]
-                frame = grabber.clean_frame if (want_png or q.get("clean") == ["1"]) else grabber.frame
+                if q.get("labels"):                              # as on the display, or only the radar picture
+                    shown = [f for f in q["f"][0].split(",") if f in rmk.LABEL_FIELDS] if q.get("f") else None
+                    frame = grabber.snapshot_frame(q["labels"] == ["1"], shown)
+                else:
+                    frame = grabber.clean_frame if (want_png or q.get("clean") == ["1"]) else grabber.frame
                 t = grabber.last_frame_time
                 if frame is None:
                     self.send_error(503, "No frame yet"); return
@@ -1196,6 +1225,12 @@ def make_handler(grabber, args, stats):
                         self.send_error(404, "Nothing recorded"); return
                     if arg("credit") == "1":
                         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                        m = rec.meta(t) if arg("labels") == "1" else None
+                        if m:
+                            if m.get("geom") and m.get("targets"):
+                                ov.draw_overlay(img, m["targets"], m.get("own") or {}, m["geom"], args, steady=True)
+                            shown = [f for f in arg("f", "").split(",") if f in rmk.LABEL_FIELDS] or args.label_fields
+                            rmk.draw_marks(img, m.get("tracks") or [], m.get("marks"), shown, steady=True)
                         data = rrec.credited_jpeg(img, local_time(t, args),
                                                   operator=rec.operator_text(t) if args.users else "")
                         name = rrec.local_dt(t, args.tz_offset_h).strftime("radar_%Y%m%d_%H%M%S.jpg")
@@ -1381,6 +1416,25 @@ class IPv6Server(ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
+def use_https(srv, ctx):
+    """Encrypt the connections of a server. This happens in each connection's own thread, so a slow client cannot hold
+    up others. A browser that opens http:// is sent on to https://."""
+    plain = srv.finish_request
+
+    def finish(request, client):
+        try:
+            s = raddr.secure_socket(ctx, request)
+        except OSError:                                      # also ssl.SSLError and time-outs
+            return
+        if s is None:
+            return
+        try:
+            plain(s, client)
+        finally:
+            srv.shutdown_request(s)
+    srv.finish_request = finish
+
+
 ThreadingHTTPServer.request_queue_size = 128     # default 5 refuses bursts (many viewers, or via the relay)
 
 
@@ -1440,8 +1494,7 @@ def _setup(a):
     srv.daemon_threads = True
     srv.https = bool(ctx)
     if ctx:
-        # the handshake happens in each connection's own thread, so a slow client cannot hold up others
-        srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+        use_https(srv, ctx)
         stats["cert"] = rtls.cert_info(a.cert_path)
     srv.radar_hub, srv.radar_control, srv.radar_vcam, srv.radar_recorder = hub, ctl, cam, rec
     srv.radar_tracker, srv.radar_ai = trk, g.ai
@@ -1457,7 +1510,7 @@ def _setup(a):
         inner = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(g, a, stats))
         inner.daemon_threads, inner.via_relay, inner.https = True, True, bool(ctx)
         if ctx:
-            inner.socket = ctx.wrap_socket(inner.socket, server_side=True, do_handshake_on_connect=False)
+            use_https(inner, ctx)
         link.local_host, link.local_port = "127.0.0.1", inner.server_address[1]
         srv.radar_inner.append(inner)
         if a.relay_share:
@@ -1562,7 +1615,7 @@ def main():
     if srv.https:
         print(f"[+] Certificate fingerprint (SHA-256): {stats['cert']['fingerprint']}")
     if not a.users:
-        print("[!] Login is OFF - anyone who can reach this port can view and change settings")
+        print("[!] Sign-in is off: anyone who can reach this port can view and change settings")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

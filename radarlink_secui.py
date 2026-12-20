@@ -13,7 +13,7 @@ from radarlink_basic import APP
 # settings whose change is written to the security log when saved in the window
 WATCH = ("auth", "https_on", "basic_on", "op_pin", "rec_encrypt", "login_idle_min", "login_max_h", "host", "port",
          "relay_on", "relay_host", "relay_share", "link_max", "data_limit_gb", "ho_on", "ho_url", "oe_on", "control_on", "ai_on",
-         "rec_on", "rec_dir")
+         "rec_on", "rec_dir", "alert_pc", "alert_oper", "alert_view")
 SECRET_NAMES = {"relay_key": "relay site key", "control_password": "control password", "rec_key": "recording keys"}
 LOST_NAMES = dict(SECRET_NAMES, ho_sites="handover keys (pair those sites again, System tab)")
 
@@ -39,10 +39,10 @@ class SecUI:
 
     # ---- Network tab
     def build_security(self, t, r, cfg):
-        ttk.Label(t, text="Web sign-in ends after").grid(row=r, column=0, sticky="w")
+        ttk.Label(t, text="End web sign-in after").grid(row=r, column=0, sticky="w")
         f = ttk.Frame(t); f.grid(row=r, column=1, columnspan=2, sticky="w"); r += 1
         ttk.Entry(f, width=5, textvariable=self.var("login_idle_min", cfg)).pack(side="left")
-        ttk.Label(f, text="min unused, or").pack(side="left", padx=3)
+        ttk.Label(f, text="min without use, or").pack(side="left", padx=3)
         ttk.Entry(f, width=4, textvariable=self.var("login_max_h", cfg)).pack(side="left")
         ttk.Label(f, text="h").pack(side="left", padx=3)
         ttk.Button(f, text="Apply", command=lambda: self.apply_live(("login_idle_min", "login_max_h"), "Sign-in limits")
@@ -66,7 +66,7 @@ class SecUI:
     def sec_warnings(self):
         w = []
         if not self.v["auth"].get() or not self.lists["users"]:
-            w.append("⚠ Login is off: anyone on the network can watch and change settings.")
+            w.append("⚠ Sign-in is off: anyone on the network can watch and change settings.")
         if not self.v["https_on"].get():
             w.append("⚠ HTTPS is off: pictures and passwords cross the network unencrypted.")
         if self.lost_keys:
@@ -185,7 +185,7 @@ class SecUI:
         vs = [tk.StringVar(), tk.StringVar()]
         es = []
         for i in range(2 if twice else 1):
-            ttk.Label(f, text="PIN" if i == 0 else "Again").grid(row=1 + i, column=0, sticky="w", pady=4)
+            ttk.Label(f, text="PIN" if i == 0 else "Repeat the PIN").grid(row=1 + i, column=0, sticky="w", pady=4)
             e = ttk.Entry(f, textvariable=vs[i], show="•", width=12, font=("Segoe UI", 14)); e.grid(row=1 + i, column=1, sticky="w", padx=8)
             es.append(e)
         msg = ttk.Label(f, text="", foreground="#c62828"); msg.grid(row=3, column=0, columnspan=2, sticky="w")
@@ -195,14 +195,14 @@ class SecUI:
             p = vs[0].get().strip()
             if twice:
                 if p != vs[1].get().strip():
-                    msg.config(text="The two PINs differ"); return
+                    msg.config(text="The two PINs are not the same"); return
                 try:
                     rsec.make_pin(p)
                 except ValueError as e:
                     msg.config(text=str(e)); return
             out.append(p); d.destroy()
         bf = ttk.Frame(f); bf.grid(row=4, column=0, columnspan=2, sticky="e", pady=(8, 0))
-        ttk.Button(bf, text="OK", style="Big.TButton", command=ok).pack(side="left", padx=4)
+        ttk.Button(bf, text="Continue", style="Big.TButton", command=ok).pack(side="left", padx=4)
         ttk.Button(bf, text="Cancel", style="Big.TButton", command=d.destroy).pack(side="left")
         d.bind("<Return>", ok); d.bind("<Escape>", lambda e: d.destroy())
         self.place_dialog(d); es[0].focus_set(); d.grab_set(); self.wait_window(d)

@@ -30,7 +30,7 @@ A site that cannot accept incoming connections (for example on Starlink) connect
 in the operations room (see [outward_connection.md](outward_connection.md)). OceanEye then reaches that site at
 
 ```
-http(s)://<ops room PC>:<site port>/oe/v1/        (one port per site: 8101, 8102 …)
+http(s)://<operations room PC>:<site port>/oe/v1/        (one port per site: 8101, 8102 …)
 ```
 
 The relay passes traffic through unchanged. The same access key, the same `/oe/v1/` interface and, with
@@ -92,7 +92,7 @@ OceanEye draws its own.
 ```json
 {"api": "radarlink-oceaneye", "api_version": 1, "app": "RadarLink", "time_utc": "2026-12-12T09:44:00.000Z",
  "site": {"id": "site-833c50583895", "name": "Galle", "lat": 6.03, "lon": 80.21,
-          "time_zone": {"offset_h": 5.5, "label": "SLST"}},
+          "time_zone": {"offset_h": 5.5, "label": ""}},
  "endpoints": {"health": "/oe/v1/health", "...": "..."}, "alarms_enabled": false}
 ```
 
