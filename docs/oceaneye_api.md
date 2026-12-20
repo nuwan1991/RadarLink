@@ -70,7 +70,7 @@ Requests from web pages on other addresses are allowed (CORS `*`, with `X-RadarL
 | `GET /oe/v1/info` | API name and version, site, list of endpoints, whether alarms are shared |
 | `GET /oe/v1/health` | Site health (below) |
 | `GET /oe/v1/state` | Everything in one call: `site`, `health`, `geometry`, `targets`, `tracks` |
-| `GET /oe/v1/geometry` | `area_mode`, picture `width`/`height`, `geometry` |
+| `GET /oe/v1/geometry` | `area_mode`, picture `width`/`height`, `geometry`, `area_blacked_out` (true: the site has blacked out part of the picture, echoes there are not visible) |
 | `GET /oe/v1/targets` | Radar targets (TTM/TLL from the radar's serial output) and own ship |
 | `GET /oe/v1/tracks` | Manual tracks and groups; `alarms` included only when sharing is on |
 | `GET /oe/v1/alarms` | Track alarms (403 unless "Send track alarms to OceanEye" is on) |
@@ -79,7 +79,7 @@ Requests from web pages on other addresses are allowed (CORS `*`, with `X-RadarL
 | `GET /oe/v1/recording` | Recording status and recorded days |
 | `GET /oe/v1/recording/list?from=&to=` | Times (`t`) of recorded pictures between two Unix times (up to 5000) |
 | `GET /oe/v1/recording/meta?t=` | What was stored with the picture nearest `t`: geometry, own ship, targets, tracks |
-| `GET /oe/v1/recording/picture?t=` | The recorded picture nearest `t` |
+| `GET /oe/v1/recording/picture?t=` | The recorded picture nearest `t`, without the credit strip |
 
 Pictures carry the headers `X-Timestamp` (Unix seconds) and `X-Capture-UTC` (ISO time).
 Each part of the stream carries the same headers.

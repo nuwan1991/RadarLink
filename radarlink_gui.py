@@ -30,6 +30,7 @@ try:
 except (ImportError, RuntimeError, OSError) as e:
     cannot_start(e)
 import numpy as np
+import radarlink_files as rfiles
 import radarlink_about as about
 import radarlink_addr as raddr
 import radarlink_control as rctl
@@ -57,7 +58,7 @@ import radarlink_vcam as vcam
 import radarlink_viewui as rviewui
 
 APP = about.APP_NAME
-HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))  # exe: its own folder
+HERE = rfiles.HERE
 CONFIG = os.path.join(HERE, "radarlink_config.json")
 
 DEFAULTS = {
@@ -636,6 +637,21 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             del areas[sel[0]]
             self.area_save(areas)
 
+    def area_black(self):
+        sel = self.lb_areas.curselection()
+        if not sel:
+            messagebox.showinfo(APP, "Select an area in the list first."); return
+        areas = [dict(a) for a in self.lists["ignore_areas"]]
+        a = areas[sel[0]]
+        if a.pop("black", False) is False:
+            if not messagebox.askyesno(APP, f"Black out the area '{a['name']}' in the radar picture?\n\nNobody will see echoes inside it: not on any "
+                                            "screen, in recordings or in OceanEye. Recordings made meanwhile cannot show them later.\n\n"
+                                            "The area moves when the range set in RadarLink is wrong.", icon="warning"):
+                return
+            a["black"] = True
+        self.area_save(areas)
+        self.lb_areas.selection_set(sel[0])
+
     def area_save(self, areas):
         try:
             self.lists["ignore_areas"] = rtrk.validate_areas(areas)
@@ -647,7 +663,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
     def show_areas(self):
         self.lb_areas.delete(0, "end")
         for a in self.lists["ignore_areas"]:
-            self.lb_areas.insert("end", f"{a['name']}  ({len(a['pts'])} corners)")
+            self.lb_areas.insert("end", f"{a['name']}  ({len(a['pts'])} corners)" + ("  - blacked out" if a.get("black") else ""))
 
     def draw_admin_areas(self, frame):
         """The ignore areas and the one being drawn, on the admin's own preview only."""
@@ -1554,8 +1570,10 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         self.lb_areas.grid(row=r, column=0, columnspan=3, sticky="ew"); r += 1
         af = ttk.Frame(t); af.grid(row=r, column=0, columnspan=3, sticky="w", pady=4); r += 1
         ttk.Button(af, text="Draw area", command=self.area_draw).pack(side="left")
+        ttk.Button(af, text="Black out / show", command=self.area_black).pack(side="left", padx=(4, 0))
         ttk.Button(af, text="Delete", command=self.area_delete).pack(side="left", padx=4)
-        self.note(t, r, "Echoes inside these areas are not followed. Set the radar circle and the range first."); r += 1
+        self.note(t, r, "Echoes inside these areas are not followed. Set the radar circle and the range first. "
+                        "Black out: the area is black on every screen, in recordings and in OceanEye."); r += 1
         self.show_areas()
         ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=6); r += 1
         ttk.Label(t, text="Site", font=("Segoe UI", 9, "bold")).grid(row=r, column=0, columnspan=3, sticky="w"); r += 1

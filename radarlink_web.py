@@ -16,11 +16,14 @@ PAGES = (("/", "Live", ""), ("/playback", "Playback", ""), ("#snapshot", "Snapsh
 
 TOP_CSS = """
 #top{position:relative;z-index:8;text-align:left;font-family:Segoe UI,Arial,sans-serif;background:#0b1411;color:#dfe9e4;border-bottom:1px solid #2b3d36;line-height:1.3}
-#top .r{display:flex;align-items:center;gap:4px 12px;padding:6px 12px;flex-wrap:wrap}
-#top .br{font-size:18px;font-weight:600;color:#6fdca6;text-decoration:none}#top .si{font-size:15px;color:#dfe9e4}
-#top .sp{flex:1}#top button{font:14px Segoe UI,Arial,sans-serif;min-height:32px;padding:3px 10px;background:none;color:#dfe9e4;
+#top .r1{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:0 12px;padding:3px 12px}
+#top .br{color:#b9cbc3;text-decoration:none;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#top .br b{font-size:17px;font-weight:600;color:#6fdca6}
+#top .si{font-size:18px;font-weight:600;color:#fff;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:44vw}
+#top .us{display:flex;gap:6px;align-items:center;justify-content:flex-end;white-space:nowrap}
+#top .r2{display:flex;align-items:center;padding:0 12px 0 4px;border-top:1px solid #1b2a24}
+#top button{font:14px Segoe UI,Arial,sans-serif;min-height:28px;padding:2px 10px;background:none;color:#dfe9e4;
  border:1px solid #2b3d36;border-radius:6px;cursor:pointer}#top button:hover{border-color:#4cc38a}
-#top nav{display:flex;gap:2px;padding:0 8px;overflow-x:auto}#top nav a{color:#b9cbc3;text-decoration:none;font-size:15px;padding:7px 11px 6px;
+#top nav{display:flex;gap:2px;overflow-x:auto;min-width:0}#top nav a{color:#b9cbc3;text-decoration:none;font-size:15px;padding:5px 9px 4px;
  border-bottom:3px solid transparent;white-space:nowrap}#top nav a:hover{color:#fff}#top nav a.on{color:#fff;border-color:#4cc38a}
 #top .warn,.rl-sec .warn{color:#f2b872;border-color:#7a5a2a}
 #rlpop{display:none;position:fixed;inset:0;background:#000a;z-index:20;align-items:center;justify-content:center;font:15px Segoe UI,Arial,sans-serif}
@@ -34,26 +37,27 @@ TOP_CSS = """
 #rlpop button.p{background:#1a7f37;border-color:#2f9a50;color:#fff}#rlpop hr{border:0;border-top:1px solid #2b3d36;margin:8px 0}
 .foot{font-size:12px;color:#7d948a;padding:10px 6px;text-align:center;line-height:1.4}
 #top nav{scrollbar-width:none}#top nav::-webkit-scrollbar{display:none}
-@media(max-width:600px){#top .r{padding:4px 6px;gap:4px 6px}#top nav{padding:0}#top nav a{padding:5px 7px 4px;font-size:14px}
- #top .r:first-child{flex-wrap:wrap}#top .si{max-width:30vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- #top .br{font-size:16px}#top button,#top #lk{font-size:13px;min-height:30px;padding:2px 7px}#rluser{max-width:34vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- #top #s .sp,#top #s .lq{display:none}}"""
+body.live .rl-sec .tx{display:none}
+@media(max-width:1000px){.rl-sec .tx{display:none}}
+@media(max-width:760px){#top .r1{grid-template-columns:minmax(0,1fr) auto;padding:3px 6px;gap:0 6px}#top .si{grid-area:1/1;text-align:left;font-size:15px;max-width:none}
+ #top .br{grid-area:2/1;font-size:10px;letter-spacing:-.1px}#top .br b{font-size:10px;letter-spacing:-.1px}#top .us{grid-area:1/2/3/3;gap:4px}#top .r2{padding:0}
+ #top nav a{padding:5px 7px 4px;font-size:14px}#top button{font-size:13px;padding:2px 7px}
+ #rluser{max-width:19vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}"""
 
 
 def top(page, status=""):
-    """The bar at the top of every page: site and user, the menu, and (live view) the status line."""
+    """The two bars at the top of every page: credit, site and user; the menu and (live view) the status and buttons."""
     links = "".join(f'<a href="{E(h)}" class="{c}{" on" if h == page else ""}"{" id=snaplink" if h == "#snapshot" else ""}>{E(t)}</a>'
                     for h, t, c in PAGES)
-    sec = "" if status else '<span class="rl-sec"></span>'
-    return (f'<header id="top"><div class="r"><a class="br" href="/">{E(about.APP_NAME)}</a><span class="si" id="rlsite"></span>'
-            f'<span class="sp"></span>{sec}<button id="rluser" title="Web address of this site">Web address</button>'
-            f'<button id="rlout" style="display:none">Sign out</button></div><nav>{links}</nav>{status}</header><div id="rlpop"></div>')
+    return (f'<header id="top"><div class="r1"><a class="br" href="/"><b>{E(about.APP_NAME)}</b> by {E(about.DESIGNER)}</a><span class="si" id="rlsite"></span>'
+            f'<span class="us"><span class="rl-sec"></span><button id="rluser" title="Web address of this site">Web address</button>'
+            f'<button id="rlout" style="display:none">Sign out</button></span></div><div class="r2"><nav>{links}</nav>{status}</div></header><div id="rlpop"></div>')
 
 
 # every page: who is signed in, sign out, snapshot, web address; links the account cannot use are hidden
 _ME_JS = r"""{const F=window.fetch;window.fetch=(...a)=>F(...a).then(r=>{if(r.status===401&&!/\/login$/.test(String(a[0])))
  location.href='/login?next='+encodeURIComponent(location.pathname+location.search);return r;});}
-const RL={id:x=>document.getElementById(x),SS:(()=>{try{return window.sessionStorage;}catch(e){return {removeItem(){}};}})(),
+const RL={sec:[],id:x=>document.getElementById(x),SS:(()=>{try{return window.sessionStorage;}catch(e){return {removeItem(){}};}})(),
  LS:(()=>{try{return window.localStorage;}catch(e){return {};}})(),
  // a small window over the page. build(box) adds the content; buttons: [[text, function or null, main]]
  pop(title,build,buttons){const o=RL.id('rlpop'),d=document.createElement('div');o.replaceChildren(d);const h=document.createElement('h3');h.textContent=title;
@@ -75,11 +79,11 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')RL.id('rlpop').class
 fetch(location.origin+'/api/me').then(r=>r.json()).then(j=>{const R=j.roles.indexOf(j.role),N={admin:'Administrator',operator:'Operator',viewer:'Viewer'}[j.role]||j.role;
  RL.id('rlsite').textContent=j.site||'';if(j.login&&j.name)RL.id('rluser').textContent=j.name.toLowerCase()===j.role?N:j.name+' \u00b7 '+N;
  if(j.session)RL.id('rlout').style.display='';
- document.querySelectorAll('.rl-sec').forEach(e=>{const add=(t,title,text)=>{const b=document.createElement('button');b.className='warn';b.textContent='\u26a0 '+t;
+ document.querySelectorAll('.rl-sec').forEach(e=>{const add=(t,title,text)=>{RL.sec.push(t);const b=document.createElement('button');b.className='warn';b.title=t;const x=document.createElement('span');x.className='tx';x.textContent=' '+t;b.append('\u26a0',x);
    b.onclick=()=>RL.pop(title,d=>RL.p(d,text),[['Close']]);e.append(b,' ');};
   if(!j.login)add('Sign-in is off','Sign-in is off','Anyone on the network can watch this site and change its settings. The administrator can turn on "Require sign-in" at the radar PC (Network tab).');
   if(!j.https)add('Not encrypted','The connection is not encrypted','Pictures and passwords can be read on the network. The administrator can turn on HTTPS at the radar PC (Network tab).');
-  else if(!status_row)return;else{const x=document.createElement('span');x.textContent='\u{1F512} Encrypted';e.append(x);}});
+  else{const x=document.createElement('span');x.textContent='\u{1F512}';x.title='Encrypted connection (HTTPS)';e.append(x);}});
  document.querySelectorAll('.rl-admin').forEach(e=>{if(R<2)e.style.display='none';});
  document.querySelectorAll('.rl-oper').forEach(e=>{if(j.login&&R<1)e.style.display='none';});}).catch(()=>{});
 """
@@ -88,7 +92,7 @@ fetch(location.origin+'/api/me').then(r=>r.json()).then(j=>{const R=j.roles.inde
 def _page(title, css, body, script="", foot=_FOOT, page=None, status=""):
     """page: its address in the menu; None = a page without the top bar."""
     bar = "" if page is None else top(page, status)
-    me = "" if page is None else f"const status_row={'true' if status else 'false'};" + _ME_JS
+    me = "" if page is None else _ME_JS
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{E(title)}</title><style>
@@ -98,11 +102,18 @@ def _page(title, css, body, script="", foot=_FOOT, page=None, status=""):
 # ------------------------------------------------------------------ live view
 VIEWER_CSS = """
 body{margin:0;background:#000;color:#cfe3da;font-family:Segoe UI,Arial,sans-serif;text-align:center;overflow-x:hidden}
-a{color:#8fd0ff}#s{background:#111e19;font-size:14px;color:#b9cbc3}#top #st b{color:#6fdca6}#top #st.bad b{color:#ff8a80}
-#top #s button.off{color:#f2b872;border-color:#7a5a2a}
+a{color:#8fd0ff}#s{flex:1;display:flex;align-items:center;gap:4px 8px;font-size:14px;color:#b9cbc3;white-space:nowrap;padding-left:12px}#s .sp{flex:1}
+#st{flex:0 1 270px;min-width:150px;font:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#s #st{border-color:transparent;padding:2px 6px}#s #st:hover{border-color:#2b3d36}#s #st.ok{color:#6fdca6}#s #st.warn{color:#f2b872}
+#s #st.bad{color:#fff;background:#a11;border-color:#f66;font-weight:600;flex:0 0 auto}#st.in{animation:stin .35s}@keyframes stin{from{opacity:0;transform:translateY(5px)}}
+@media(prefers-reduced-motion:reduce){#st.in{animation:none}}
+#s button{font:14px Segoe UI,Arial,sans-serif;min-height:28px;padding:2px 10px;background:none;color:#dfe9e4;border:1px solid #2b3d36;border-radius:6px;cursor:pointer}
+#below #s{flex-wrap:wrap;justify-content:center;padding:6px;white-space:normal}#below #s button,#below #lk{min-height:36px}#below #s .sp{flex-basis:100%;height:0}#below #st{flex:1 1 100%;text-align:center}
+@media(max-width:1480px){#s .lq{display:none}}
+#s button.off{color:#f2b872;border-color:#7a5a2a}
 #wrap{position:relative;display:inline-block;line-height:0}
-#v{display:block;max-width:100vw;max-height:80vh;background:#000}
-#lk{background:#0b1411;color:#dfe9e4;border:1px solid #2b3d36;border-radius:6px;font-size:14px;min-height:32px}#lki{color:#f2b872;font-size:13px}
+#v{display:block;max-width:100vw;max-height:calc(100vh - 74px);background:#000}
+#lk{background:#0b1411;color:#dfe9e4;border:1px solid #2b3d36;border-radius:6px;font-size:14px;min-height:28px}
 body.tg.tb #v{max-height:60vh}
 #ov,#bx{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
 #ov .t{pointer-events:auto;cursor:pointer}
@@ -133,30 +144,29 @@ th{color:#7c7;font-weight:normal}td:nth-child(2),th:nth-child(2){text-align:left
  padding:3px 9px;cursor:pointer}#info button{border-color:#4a4;margin:4px 4px 0 0}
 #hint{display:none;position:absolute;left:0;right:0;top:6px;width:fit-content;max-width:90%;margin:0 auto;box-sizing:border-box;z-index:3;
  line-height:1.3;color:#fc3;background:#012d;border-radius:5px;font-size:14px;padding:4px 10px;pointer-events:none}#hint.on{display:block}
-#duty{font-size:14px;color:#cfc;padding:2px 6px}#duty:empty{display:none}#duty.no{color:#fc3}
 #snd{color:#fc3;cursor:pointer;font-size:13px}
 #tt{display:none;max-width:1000px;margin:4px auto;text-align:left;font-size:13px;padding:0 6px}body.tb #tt.on{display:block}
 .th{display:flex;align-items:center;gap:8px;margin:4px 0}.th .x{margin-left:auto}#tp button{font-size:14px;min-height:32px;background:#122;color:#fff;border:1px solid #2b3d36;border-radius:5px;padding:3px 9px;cursor:pointer}
 #tt .alarm td{color:#fc3}#tt .danger td{color:#f66}
 .k{pointer-events:auto;cursor:pointer}""" + wmk.CSS
 
-_STATUS = """<div class="r" id="s"><span id="st"></span><span id="clock"></span><span class="rl-sec"></span><span class="sp"></span>
+_STATUS = """<div id="s"><button id="st" title="Show all messages"></button><span id="clock"></span><span class="sp"></span>
 <button id="bal" title="Alert messages and sound on this screen">Alerts off</button><button id="btt">Tracks</button>
 <button id="bsh">Show / Hide</button><label><span class="lq">Picture quality </span><select id="lk" aria-label="Picture quality" title="For this browser. Lower settings use less data. Data only shows tracks and labels without the picture.">
 <option value="auto">Automatic</option><option value="high">High</option><option value="medium">Medium</option>
-<option value="low">Low</option><option value="data">Data only</option></select></label> <span id="lki"></span></div>"""
+<option value="low">Low</option><option value="data">Data only</option></select></label></div>"""
 
 VIEWER_BODY = f"""
 <div id="al"></div>
 <div id="wrap"><div id="hint"></div><div id="vp"><div id="zm"><canvas id="v" width="800" height="800"></canvas>
-<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="tg"></g><g id="ts"></g><g id="tk"></g><g id="tz"></g></svg></div>{wmk.VIEW_HTML[0]}
+<svg id="ov" xmlns="http://www.w3.org/2000/svg"><path id="donut" fill-rule="evenodd"/><g id="bk"></g><g id="tg"></g><g id="ts"></g><g id="tk"></g><g id="tz"></g></svg></div>{wmk.VIEW_HTML[0]}
 <div id="zc" class="min"><button id="tadd" title="New track: tap an echo" style="display:none">&#10010; Track</button>
 <button id="mark" title="Groups, places, guard zones and labels">Mark</button>
 <button id="rng" title="Range of the radar now" style="display:none">Range</button>
 <span id="zl">100%</span><button id="zo" title="Zoom out">&minus;</button>
 <button id="zi" title="Zoom in">+</button><button id="zf" title="Whole picture">Fit</button></div></div>
 <div id="bx"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>{wmk.VIEW_HTML[1]}
-<div id="duty"></div>
+<div id="below"></div>
 <div id="tt"><div class="th"><b>Tracks</b> <span id="snd"></span><button class="x">&#10005; Close</button></div><table><thead><tr><th>No.</th><th>Name</th><th>Type</th><th>Identity</th><th>Bearing (°)</th>
 <th>Range (NM)</th><th>Speed (kn)</th><th>Course (°)</th><th>CPA (NM)</th><th>TCPA (min)</th><th>State</th><th>Note</th></tr></thead><tbody id="ttb"></tbody></table></div>
 <div id="tp"><div class="th"><b>Radar targets</b><button class="x">&#10005; Close</button></div><div id="own"></div><table><thead><tr><th>No.</th><th>Name</th><th>Bearing (°)</th><th>Range (NM)</th>
@@ -174,7 +184,7 @@ const on=k=>LS['rl_'+k]!=='0';let AL=null;
 const alerts=()=>AL||(O&&O.alert_start)||'off';
 function setAlerts(v){AL=v;try{sessionStorage.setItem('rl_al',v);}catch(e){}shown();if(O)alarms();}
 try{AL=sessionStorage.getItem('rl_al');}catch(e){}
-function shown(){prefs();document.body.classList.toggle('tb',on('tb'));for(const i of ['clock','duty'])$(i).style.display=on('inf')?'':'none';
+function shown(){prefs();document.body.classList.toggle('tb',on('tb'));$('clock').style.display=on('inf')?'':'none';
  const a=alerts(),b=$('bal');b.textContent=a==='off'?'Alerts off':a==='full'?'Alerts on':'Alerts on (no sound)';b.classList.toggle('off',a==='off');
  const c=O?(O.tracks||[]).length+((O.marks||{}).groups||[]).length+(O.serial&&O.serial.enabled?O.targets.length:0):0;$('btt').textContent='Tracks'+(c?' ('+c+')':'');
  if(O&&G){drawDonut();draw();drawTracks();placeBoxes();}}
@@ -225,8 +235,17 @@ function table(){const tb=$('tb');tb.replaceChildren();const o=O.own||{};
  const s=O.serial;$('ns').textContent='Serial '+s.port+' @ '+s.baud+': '+(s.connected?'connected':'not connected')+
   ' | '+s.rate+' sentences/s | NMEA TCP port '+s.tcp_port+' ('+s.tcp_clients+' clients)'+(s.error?' | '+s.error:'');}
 const opn=o=>o.rank+' '+o.name+' (No. '+o.number+')';
-function duty(){const d=$('duty');d.classList.toggle('no',!O.duty);      // the operator is sent to signed-in users only
- d.textContent=O.login?(O.duty?'Operator on duty: '+opn(O.duty):'\u26a0 No operator selected'):'';}
+// ---- message area: one message at a time, the next after 4 s. Signal loss stays until it is over. Press: all messages
+const MS={};let mi=0,mt=0,mh=false;
+function say(k,t,c){if(t)MS[k]=[t,c||''];else delete MS[k];}
+function msgs(){if(MS.lost)return [MS.lost];const m=['sig','net','duty','link'].filter(k=>MS[k]).map(k=>MS[k]);for(const t of RL.sec)m.push(['\u26a0 '+t,'warn']);return m;}
+function msgShow(next){const m=msgs(),e=$('st');if(!m.length)return;if(next)mi++;mi%=m.length;const[t,c]=m[mi];
+ if(e.textContent!==t)e.textContent=t;e.className=c;if(next&&m.length>1){void e.offsetWidth;e.classList.add('in');}}
+setInterval(()=>{if(!mh&&++mt>=4){mt=0;msgShow(true);}},1000);
+$('st').onmouseenter=()=>{mh=true;};$('st').onmouseleave=()=>{mh=false;mt=0;};
+$('st').onclick=()=>{mh=false;RL.pop('Messages',d=>{for(const[t]of msgs())RL.p(d,t);},[['Close']]);};
+document.body.classList.add('live');
+function duty(){say('duty',!O.login||!on('inf')?'':O.duty?'Operator on duty: '+opn(O.duty):'\u26a0 No operator selected',O.duty?'':'warn');msgShow();}      // the operator is sent to signed-in users only
 let OT=0,MODE=null;                 // time of the last good update: alarms only sound while RadarLink is reachable
 function drawTracks(){drawMarks($('tk'),O.tracks,O.marks,on('lb')?labF()||O.label_fields||MK.def:null,G.width,G.height,pick);}
 async function overlay(){try{const r=await fetch(location.origin+'/api/overlay');if(!r.ok)throw new Error(r.status);
@@ -237,9 +256,10 @@ async function overlay(){try{const r=await fetch(location.origin+'/api/overlay')
  document.body.classList.toggle('tg',O.serial.enabled);if(O.serial.enabled)table();}catch(e){}}
 overlay();setInterval(overlay,1000);
 setInterval(async()=>{try{const r=await fetch(location.origin+'/status');const j=await r.json();$('clock').textContent=j.local||'';
- stat(j.connected,j.connected?'Signal OK':'NO SIGNAL',' \u00b7 '+j.fps.toFixed(1)+' fps \u00b7 Delay '+(j.age_s<0?'-':j.age_s.toFixed(1)+' s')+' \u00b7 Viewers: '+j.clients);}
- catch(e){stat(false,'Connection lost','');}},1000);
-function stat(ok,t,more){const e=$('st'),b=document.createElement('b');b.textContent=t;e.classList.toggle('bad',!ok);e.replaceChildren(b,more);}
+ say('lost',j.connected?'':'\u26a0 NO SIGNAL','bad');say('sig','Signal OK \u00b7 '+j.fps.toFixed(1)+' fps','ok');
+ say('net','Delay '+(j.age_s<0?'-':j.age_s.toFixed(1)+' s')+' \u00b7 Viewers: '+j.clients);msgShow();}
+ catch(e){say('lost','\u26a0 Connection lost','bad');msgShow();}},1000);
+{const s=$('s'),bar=s.parentNode,q=window.matchMedia('(max-width:1180px)'),f=()=>(q.matches?$('below'):bar).append(s);f();q.addEventListener('change',f);}
 // ---- live picture: only the changed squares are sent (radarlink_live.py)
 const LV=['high','medium','low','data'],LVN={high:'High',medium:'Medium',low:'Low',data:'Data only'};
 const LIVE={g:'',s:-1,l:''},CID=Math.random().toString(36).slice(2,12),cv=$('v'),cx=cv.getContext('2d');
@@ -250,7 +270,7 @@ function wantLevel(){const c=LS.rl_link||'auto',k=O&&O.link;let l=c==='auto'?'hi
 function linkInfo(){const k=O&&O.link,c=LS.rl_link||'auto';let t='';
  if(k&&k.remote&&k.cap&&k.cap!=='high'&&LV.indexOf(k.cap)>LV.indexOf(c==='auto'?'high':c))
   t='Lowered to '+LVN[k.cap]+(k.why?' ('+k.why+')':' by the site');
- $('lki').textContent=t;}
+ say('link',t&&'Picture quality: '+t[0].toLowerCase()+t.slice(1),'warn');}
 function blank(){const w=G?G.width:800,h=G?G.height:800;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
  cx.fillStyle='#000';cx.fillRect(0,0,cv.width,cv.height);}
 async function liveApply(buf){const d=new DataView(buf),td=new TextDecoder();let i=0;
@@ -337,7 +357,10 @@ const tpost=b=>send(b).catch(e=>{alert(e.message);});
 $('tadd').onclick=e=>{e.stopPropagation();setMode(MODE==='add'?null:'add');};
 document.addEventListener('keydown',e=>{if(e.key==='Escape')setMode(null);});
 function picXY(e){const r=$('v').getBoundingClientRect();return [(e.clientX-r.left)*G.width/r.width,(e.clientY-r.top)*G.height/r.height];}
-function tracks(){$('tadd').style.display=$('rng').style.display=O.operator?'':'none';$('mark').textContent=O.operator?'Mark':'Labels';
+function black(){const r=$('bk');r.replaceChildren();if(!G)return;const k=G.width/($('ov').getBoundingClientRect().width||G.width);
+ for(const p of O.black||[]){const x=document.createElementNS('http://www.w3.org/2000/svg','text');x.setAttribute('x',p[0]);x.setAttribute('y',p[1]);x.setAttribute('fill','#aaa');
+  x.setAttribute('text-anchor','middle');x.setAttribute('font-size',Math.max(12*k,G.width/70));x.setAttribute('font-family','sans-serif');x.textContent='Area blacked out';r.appendChild(x);}}
+function tracks(){black();$('tadd').style.display=$('rng').style.display=O.operator?'':'none';$('mark').textContent=O.operator?'Mark':'Labels';
  if(!G)return;$('rng').textContent='Range '+G.range_nm+' NM';$('rng').classList.toggle('on',!!O.held);
  drawSugg($('ts'),(O.ai||{}).suggestions,G.width,suggest);drawHo($('ts'),O.handover,G.width,hoPick);if(MODE)drawShape();
  alarms();ttable();}
@@ -782,7 +805,7 @@ button,select{font-size:16px;background:#16261f;color:#dfe9e4;border:1px solid #
 #sl{width:min(96vw,1000px);height:28px}
 #wrap{position:relative;display:inline-block;line-height:0}#pw{text-align:center}
 #pic{display:block;max-width:100vw;max-height:66vh;background:#000}
-#ov{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#ov{position:absolute;left:0;top:0;width:100%;pointer-events:none}
 #ex{max-width:1000px;margin:6px auto;padding:6px;border-top:1px solid #244}
 #msg{text-align:center;min-height:18px;font-size:14px}.note{color:#8a8;font-size:13px}
 #none{display:none;text-align:center;padding:40px;color:#aca}"""
@@ -809,7 +832,7 @@ or at the radar PC (Recording tab).</div>
 <option value="10">10 pictures per second</option></select>
 <button class="p" id="exp">Export clip</button><button id="save">Save this picture&hellip;</button></div>
 <div id="msg"></div>
-<div class="note" style="text-align:center">Saved pictures and clips show the time and the RadarLink credit.
+<div class="note" style="text-align:center">Recorded pictures, saved pictures and clips show the time and the RadarLink credit.
 The recording holds the picture area that was sent to viewers.</div></div>"""
 
 PB_JS = wmk.DRAW_JS + r"""
@@ -828,10 +851,13 @@ async function loadDays(keep){const j=await J('/api/rec/days');status(j.status);
  if(!DAYS.length)return;d.value=keep&&DAYS.some(x=>x.day===cur)?cur:DAYS[DAYS.length-1].day;}
 async function loadDay(toEnd){const j=await J('/api/rec/list?day='+$('day').value);const atEnd=i>=T.length-1;T=j.times;
  $('sl').max=Math.max(0,T.length-1);if(toEnd||atEnd)i=T.length-1;i=Math.min(i,T.length-1);show();}
-function show(){if(!T.length)return;$('sl').value=i;const t=T[i];loading=true;$('pic').src='/rec/frame?t='+t;
+function show(){if(!T.length)return;$('sl').value=i;const t=T[i];loading=true;$('pic').src='/rec/frame?t='+t+'&v=2';
  J('/api/rec/meta?t='+t).then(m=>{$('tm').textContent=m.local;const o=m.operator;
  $('op').textContent=o===undefined?'':o?'Operator: '+o.rank+' '+o.name+' (No. '+o.number+')':'No operator selected';draw(m);}).catch(()=>{});}
-function draw(m){const g=$('tg');g.replaceChildren();$('ov').setAttribute('viewBox','0 0 '+(m.w||1)+' '+(m.h||1));
+let PM=null;
+// the credit strip is below the radar picture, the drawing covers only the picture
+function fitOv(){const p=$('pic');if(PM&&PM.w&&p.naturalWidth)$('ov').style.height=Math.min(100,100*(PM.h*p.naturalWidth/PM.w)/p.naturalHeight)+'%';}
+function draw(m){PM=m;fitOv();const g=$('tg');g.replaceChildren();$('ov').setAttribute('viewBox','0 0 '+(m.w||1)+' '+(m.h||1));
  const s=(m.w||800)/800,col={normal:'#4f4',danger:'#f33',stale:'#aaa'};
  for(const p of m.points||[]){const c=col[p.style]||'#4f4';
   const e=(t,a)=>{const x=document.createElementNS(SVG,t);for(const k in a)x.setAttribute(k,a[k]);g.appendChild(x);return x;};
@@ -839,7 +865,7 @@ function draw(m){const g=$('tg');g.replaceChildren();$('ov').setAttribute('viewB
   if(p.vx!==p.x||p.vy!==p.y)e('line',{x1:p.x,y1:p.y,x2:p.vx,y2:p.vy,stroke:c,'stroke-width':1.6*s});
   const tx=e('text',{x:p.x+9*s,y:p.y-6*s,fill:c,'font-size':12*s,'font-family':'sans-serif'});tx.textContent=(p.num+' '+(p.name||'')).trim();}
  drawMarks($('tk'),m.tracks,m.marks,labF()||MK.def,m.w||800,m.h||800);}
-$('pic').onload=$('pic').onerror=()=>{loading=false;if(playing){clearTimeout(tmr);tmr=setTimeout(step,1000/Number($('spd').value));}};
+$('pic').onload=$('pic').onerror=()=>{fitOv();loading=false;if(playing){clearTimeout(tmr);tmr=setTimeout(step,1000/Number($('spd').value));}};
 function step(){if(i<T.length-1){i++;show();}else play(false);}
 function play(on){playing=on;$('play').innerHTML=on?'&#10074;&#10074; Pause':'&#9654; Play';clearTimeout(tmr);
  if(on){if(i>=T.length-1)i=0;show();}}

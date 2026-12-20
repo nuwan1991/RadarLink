@@ -10,10 +10,11 @@ Captures the radar video (USB capture card, appears as a camera) with OpenCV and
                      every part carries X-Timestamp (unix) and X-Capture-UTC headers
   /stream?fmt=png    few-colour PNG stream (web live view; see radarlink_palette.py)
   /snapshot          latest picture with the credit strip (?clean=1, ?fmt=png;
-                     ?raw=1 = full capture picture without credit, for the area editor)
+                     ?raw=1 = full capture picture without credit, for the area editor;
+                     administrator only)
   /playback          recording playback page      /api/rec/status, /api/rec/days, /api/rec/list?day=
   /api/rec/meta?t=   targets etc. stored with a recorded picture
-  /rec/frame?t=      recorded picture (&credit=1 = with credit strip, as a download)
+  /rec/frame?t=      recorded picture with its credit strip (&credit=1 = as a download)
   /rec/export?from=&to=&fmt=mp4|gif&fps=   clip of recorded pictures with the credit strip
   /status            JSON status
   /settings          web settings page          /api/settings (GET / POST JSON)
@@ -35,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
 import numpy as np
 
+import radarlink_files as rfiles
 import radarlink_about as about
 import radarlink_addr as raddr
 import radarlink_accounts as racc
@@ -57,7 +59,7 @@ import radarlink_tracks as rtrk
 import radarlink_vcam as vcam
 import radarlink_web as web
 
-HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))  # exe: its own folder
+HERE = rfiles.HERE
 
 
 def utc_iso(t):
@@ -86,6 +88,8 @@ class Grabber(threading.Thread):
         self.fps = 0.0
         self.frame = None          # latest processed frame (for local preview)
         self.clean_frame = None    # latest sent picture without burn-in (virtual camera "sent")
+        self.full_frame = None     # clean_frame before areas are blacked out, for the tracker only; None = the same
+        self._notes = (None, [])
         self.png = None            # latest few-colour PNG (when enabled)
         self._pal = None           # (palette list, Palette)
         self.raw = None            # latest full capture frame (area editor, virtual camera)
@@ -133,17 +137,20 @@ class Grabber(threading.Thread):
         out = ov.apply_area(frame, a)
         if a.scale != 1.0:
             out = cv2.resize(out, None, fx=a.scale, fy=a.scale, interpolation=cv2.INTER_AREA)
-        elif out is frame:
-            out = frame.copy()
+        elif np.may_share_memory(out, frame):
+            out = frame.copy() if out is frame else out.copy()
         self.out_size = (out.shape[1], out.shape[0])
+        full = None
+        if self.blacked():
+            full, out = out, rtrk.black_out(out.copy(), a.ignore_areas, *self.geom_own())
+        self._full_next = full
         burned = None
         if a.timestamp or a.burn_overlay or a.burn_boxes:
             burned = out.copy()
             if a.timestamp:
                 ts = local_time(time.time(), a)
                 fs = max(0.4, out.shape[1] / 1100)
-                for col, th in (((0, 0, 0), 3), ((255, 255, 255), 1)):
-                    cv2.putText(burned, ts, (8, out.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, fs, col, th, cv2.LINE_AA)
+                ov.outlined(burned, ts, (8, out.shape[0] - 8), fs, (255, 255, 255))
             if a.burn_boxes:
                 ov.burn_boxes(burned, self.boxes.images())
             if a.burn_overlay and self.hub:
@@ -152,6 +159,32 @@ class Grabber(threading.Thread):
             if a.burn_overlay and self.tracker:
                 rmk.draw_marks(burned, self.track_list(), self.marks(), a.label_fields, self.spots)
         return out, burned
+
+    def blacked(self):
+        """True when the administrator has an area blacked out."""
+        return any(x.get("black") for x in self.a.ignore_areas)
+
+    def geom_own(self):
+        return self.geometry(), (self.hub.state.snapshot_targets()[1] if self.hub else {})
+
+    def raw_out(self):
+        """The full capture picture for users, with the same areas blacked out."""
+        raw = self.raw
+        if raw is None or not self.blacked():
+            return raw
+        if not self.out_size[0]:
+            return None
+        return rtrk.black_out(raw.copy(), self.a.ignore_areas, *self.geom_own(), 1.0 / (self.a.scale or 1.0), *ov.area_origin(self.a))
+
+    def black_notes(self):
+        """Places in the sent picture for the note "Area blacked out"."""
+        if not self.blacked() or not self.out_size[0]:
+            return []
+        geom, own = self.geom_own()
+        key = repr((self.a.ignore_areas, geom, rtrk._turn(geom, own)))
+        if self._notes[0] != key:
+            self._notes = (key, rtrk.black_notes(self.a.ignore_areas, geom, own))
+        return self._notes[1]
 
     def snapshot_frame(self, labels, shown=None):
         """The picture for a snapshot: with everything that is drawn on the display, or the radar picture only.
@@ -277,7 +310,7 @@ class Grabber(threading.Thread):
                 with self.cond:
                     self.jpeg, self.clean_jpeg, self.png = data, clean, png
                     self.frame = burned if burned is not None else out
-                    self.clean_frame = out
+                    self.clean_frame, self.full_frame = out, self._full_next
                     self.frame_id += 1
                     dt = now - t_prev
                     self.fps = 0.9 * self.fps + 0.1 * (1.0 / dt if dt > 0 else 0)
@@ -1018,7 +1051,7 @@ def make_handler(grabber, args, stats):
                 tracks, alarms = trk.snapshot(geom if w else None, own, (args.site_lat, args.site_lon)) if trk else ([], [])
                 marks = grabber.marks()
                 self.send_json({"area_mode": args.area_mode, "geom": geom, "labels": bool(args.labels),
-                                "held": bool(trk and trk.held), "marks": self.marks_out(marks), "ai": grabber.ai_out(geom if w else None), "label_fields": args.label_fields,
+                                "held": bool(trk and trk.held), "black": grabber.black_notes(), "marks": self.marks_out(marks), "ai": grabber.ai_out(geom if w else None), "label_fields": args.label_fields,
                                 "png": bool(args.png_on), "link": self.link_info(),
                                 "handover": stats["handover"].screen(geom, own, tracks) if stats.get("handover") and w else {"on": False},
                                 "tracks": self.tracks_out(tracks), "alarms": alarms,
@@ -1063,7 +1096,9 @@ def make_handler(grabber, args, stats):
                 self.nmea_raw(hub)
             elif path == "/snapshot":
                 if q.get("raw") == ["1"]:
-                    raw = grabber.raw
+                    if not self.need("admin"):
+                        return
+                    raw = grabber.raw_out()
                     if raw is None:
                         self.send_error(503, "No frame yet"); return
                     ok, buf = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -1077,7 +1112,7 @@ def make_handler(grabber, args, stats):
                 t = grabber.last_frame_time
                 if frame is None:
                     self.send_error(503, "No frame yet"); return
-                pic = rrec.credit(frame, local_time(t, args),      # every snapshot carries the credit
+                pic = rrec.credit(frame, rrec.with_note(local_time(t, args), grabber.blacked()),      # every snapshot carries the credit
                                   rops.strip_text(self.duty()) if args.users else "")
                 ok, buf = cv2.imencode(".png" if want_png else ".jpg", pic,
                                        [] if want_png else [cv2.IMWRITE_JPEG_QUALITY, 90])
@@ -1220,21 +1255,23 @@ def make_handler(grabber, args, stats):
                              points=ov.project(m.get("targets") or [], m.get("own") or {}, geom, args) if geom else [])
                     self.send_json(m)
                 elif path == "/rec/frame":
-                    t, data = rec.picture(float(arg("t")))
-                    if not data:
-                        self.send_error(404, "Nothing recorded"); return
                     if arg("credit") == "1":
-                        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                        t, img = rec.image(float(arg("t")))
+                        if img is None:
+                            self.send_error(404, "Nothing recorded"); return
                         m = rec.meta(t) if arg("labels") == "1" else None
                         if m:
                             if m.get("geom") and m.get("targets"):
                                 ov.draw_overlay(img, m["targets"], m.get("own") or {}, m["geom"], args, steady=True)
                             shown = [f for f in arg("f", "").split(",") if f in rmk.LABEL_FIELDS] or args.label_fields
                             rmk.draw_marks(img, m.get("tracks") or [], m.get("marks"), shown, steady=True)
-                        data = rrec.credited_jpeg(img, local_time(t, args),
+                        data = rrec.credited_jpeg(img, rec.when(t),
                                                   operator=rec.operator_text(t) if args.users else "")
                         name = rrec.local_dt(t, args.tz_offset_h).strftime("radar_%Y%m%d_%H%M%S.jpg")
                         self.send_file(data, "image/jpeg", name); return
+                    t, data = rec.credited(float(arg("t")), bool(args.users))
+                    if not data:
+                        self.send_error(404, "Nothing recorded"); return
                     self.send_body(data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg",
                                    cache="max-age=86400")
                 elif path == "/rec/export":
@@ -1268,7 +1305,7 @@ def make_handler(grabber, args, stats):
             arg = lambda k, d=None: q.get(k, [d])[0]
             w, h = grabber.out_size
             geometry = lambda: {"area_mode": args.area_mode, "width": w, "height": h,
-                                "geometry": grabber.geometry() if w else None}
+                                "geometry": grabber.geometry() if w else None, "area_blacked_out": grabber.blacked()}
             try:
                 if sub == "/info":
                     self.send_json(roe.info(args))
@@ -1316,7 +1353,7 @@ def make_handler(grabber, args, stats):
                         self.send_json({"error": "Nothing recorded"}, 404); return
                     self.send_json(dict(m, time_utc=utc_iso(m["t"])))
                 elif sub == "/recording/picture":
-                    t, data = rec.picture(float(arg("t"))) if rec else (None, None)
+                    t, data = rec.clean(float(arg("t"))) if rec else (None, None)
                     if not data:
                         self.send_json({"error": "Nothing recorded"}, 404); return
                     self.send_response(200)

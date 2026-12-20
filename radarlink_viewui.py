@@ -35,6 +35,9 @@ def short_url(url):
     return url.split("://", 1)[-1]
 
 
+BLACK_NOTE = "Area blacked out"
+
+
 class ViewUI:
     # ================================================================= what is shown on this screen
     def init_view(self, cfg):
@@ -133,7 +136,7 @@ class ViewUI:
         frame, t = (g.snapshot_frame(labels), g.last_frame_time) if g else (None, 0)
         if frame is None:
             messagebox.showinfo(APP, "There is no radar picture yet. Start the stream first."); return
-        data = rrec.credited_jpeg(frame, rs.local_time(t, g.a), operator=rops.strip_text(self.operators.duty))
+        data = rrec.credited_jpeg(frame, rrec.with_note(rs.local_time(t, g.a), g.blacked()), operator=rops.strip_text(self.operators.duty))
         name = rrec.local_dt(t, g.a.tz_offset_h).strftime("radar_%Y%m%d_%H%M%S") + ("_labels" if labels else "") + ".jpg"
         fn = filedialog.asksaveasfilename(defaultextension=".jpg", initialfile=name, filetypes=[("JPEG picture", "*.jpg")])
         if fn and data:
@@ -260,4 +263,11 @@ class ViewUI:
             sugg = g.ai_out()["suggestions"]
             if sugg:
                 frame = rmk.draw_suggestions(frame.copy(), sugg)
+        notes = g.black_notes()
+        if notes:                                                # always shown: black there does not mean no ships
+            frame = frame.copy()
+            fs = max(0.4, g.out_size[0] / 2000)
+            for x, y in notes:
+                w = cv2.getTextSize(BLACK_NOTE, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)[0][0]
+                cv2.putText(frame, BLACK_NOTE, (int(max(2, min(x - w / 2, g.out_size[0] - w - 2))), y), cv2.FONT_HERSHEY_SIMPLEX, fs, (170, 170, 170), 1, cv2.LINE_AA)
         return frame

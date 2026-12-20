@@ -19,6 +19,7 @@ from collections import deque
 import cv2
 import numpy as np
 
+import radarlink_overlay as ov
 from radarlink_geo import KN, _turn, en_to_px, nm_per_px, offset_latlon, px_to_en
 
 TYPES = {"unknown": "Unknown", "merchant": "Merchant", "fishing": "Fishing", "naval": "Naval", "small": "Small craft"}
@@ -705,8 +706,7 @@ def draw_marks(img, tracks, marks, fields, before=None, steady=False):
     marks = marks or {"groups": [], "places": [], "zones": []}
 
     def text(line, x, y, col, scale=size):
-        cv2.putText(img, line, (int(x), int(y)), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thin + 2, cv2.LINE_AA)
-        cv2.putText(img, line, (int(x), int(y)), cv2.FONT_HERSHEY_SIMPLEX, scale, col, thin, cv2.LINE_AA)
+        ov.outlined(img, line, (x, y), scale, col, thin)
 
     items, draw = [], []
     lh = 14 * s
@@ -777,8 +777,7 @@ def draw_suggestions(img, sugg):
         if any(abs(q[0] - p[0]) < 40 * s and abs(q[1] - p[1]) < 14 * s for q in placed):     # text only where it has room
             continue
         placed.append(p)
-        cv2.putText(img, f"AI {a['sure']}%", p, cv2.FONT_HERSHEY_SIMPLEX, 0.4 * s, (0, 0, 0), max(1, int(s)) + 2, cv2.LINE_AA)
-        cv2.putText(img, f"AI {a['sure']}%", p, cv2.FONT_HERSHEY_SIMPLEX, 0.4 * s, col, max(1, int(s)), cv2.LINE_AA)
+        ov.outlined(img, f"AI {a['sure']}%", p, 0.4 * s, col, max(1, int(s)))
     return img
 
 

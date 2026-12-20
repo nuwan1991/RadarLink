@@ -1,6 +1,6 @@
 # RadarLink
 
-**RadarLink by LCDR (L) WKMND Bandara** · v2.2.1 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
+**RadarLink by LCDR (L) WKMND Bandara** · v2.2.2 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
 
 Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture card (UVC, appears as a camera) and streams it over IP to a remote location.
 
@@ -111,6 +111,12 @@ RadarLink must know the radar's present range. With the radar's serial data (RSD
 press **Range** below the picture (or on the web page, as operator) after each change on the radar. If the picture
 changes as a whole and no range was entered, tracks are held and an alert asks for it. This needs at least three
 steady echoes on the screen.
+
+### Areas to ignore and black out
+Administrator, Overlay tab: **Draw area**, click the corners round the land, right-click to finish. Echoes inside are not followed.
+**Black out / show** also makes the area black on every screen, in snapshots, recordings, OceanEye and the virtual camera.
+The area keeps its place on the land when the range changes. A note on the screen and in the strip of saved pictures says
+that an area is blacked out. Echoes inside it cannot be brought back later.
 
 ## Command-line usage (no window)
 ```bash

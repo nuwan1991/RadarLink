@@ -53,7 +53,7 @@ _clean_text = rmk.clean_text
 
 
 def validate_areas(value):
-    """Ignore areas: [{"name", "pts": [[NM east, NM north], ...]}]."""
+    """Ignore areas: [{"name", "pts": [[NM east, NM north], ...], "black": True when blacked out in the picture}]."""
     if not isinstance(value, list) or len(value) > MAX_AREAS:
         raise ValueError(f"At most {MAX_AREAS} ignore areas")
     out = []
@@ -65,7 +65,34 @@ def validate_areas(value):
             raise ValueError("Each ignore area needs a list of points")
         if not 3 <= len(pts) <= MAX_POINTS or not all(abs(v) <= 200 for p in pts for v in p):
             raise ValueError(f"An ignore area needs 3 to {MAX_POINTS} points")
-        out.append({"name": name, "pts": pts})
+        out.append({"name": name, "pts": pts, **({"black": True} if a.get("black") is True else {})})
+    return out
+
+
+def black_out(img, areas, geom, own, scale=1.0, dx=0.0, dy=0.0):
+    """Blacks out the areas marked so, in place. scale, dx, dy: from points of the sent picture to points of img."""
+    for a in areas:
+        if a.get("black"):
+            pts = np.array([en_to_px(e, n, geom, own) for e, n in a["pts"]]) * scale + (dx, dy)
+            cv2.fillPoly(img, [np.clip(np.round(pts), -30000, 30000).astype(np.int32)], (0, 0, 0))
+    return img
+
+
+def black_notes(areas, geom, own):
+    """Where the note "Area blacked out" fits inside each blacked out area: [[x, y]] in the sent picture."""
+    w, h = int(geom["width"]), int(geom["height"])
+    k = 200 / max(w, h)
+    out = []
+    for a in areas:
+        if not a.get("black"):
+            continue
+        m = np.zeros((int(h * k) + 2, int(w * k) + 2), np.uint8)                # small copy with a border of 0
+        pts = np.array([en_to_px(e, n, geom, own) for e, n in a["pts"]]) * k + 1
+        cv2.fillPoly(m, [np.clip(pts, -30000, 30000).astype(np.int32)], 1)
+        m[0] = m[-1] = 0; m[:, 0] = m[:, -1] = 0
+        _, far, _, at = cv2.minMaxLoc(cv2.distanceTransform(m, cv2.DIST_L2, 3))
+        if far >= 6:
+            out.append([round((at[0] - 1) / k), round((at[1] - 1) / k)])
     return out
 
 
@@ -328,6 +355,12 @@ class Tracker(rmk.Marks, threading.Thread):
                 self.save()
 
     # ---- geometry
+    def _frame(self):
+        """The sent picture before areas are blacked out: land is what shows that the radar range was changed.
+        Echoes inside the areas are left out by _ignored()."""
+        full = getattr(self.g, "full_frame", None)
+        return self.g.clean_frame if full is None else full
+
     def _now_geom(self):
         """(geometry, own ship) of the present picture; geometry is None when it cannot be used."""
         geom = self.g.geometry() if self.g.out_size[0] else None
@@ -391,7 +424,7 @@ class Tracker(rmk.Marks, threading.Thread):
         del self.log[:-200]
 
     def _picture(self):
-        frame = self.g.clean_frame
+        frame = self._frame()
         if frame is None:
             raise ValueError("No picture yet")
         geom, own = self._now_geom()
@@ -713,7 +746,7 @@ class Tracker(rmk.Marks, threading.Thread):
                 continue
             last_id = fid
             try:
-                self.update(self.g.clean_frame)
+                self.update(self._frame())
             except (cv2.error, ValueError, KeyError, ArithmeticError, IndexError) as e:
                 print(f"[!] Tracking error: {e}")
             self.stop_event.wait(UPDATE_S)

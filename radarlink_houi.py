@@ -13,6 +13,7 @@ import cv2
 import radarlink_handover as rho
 import radarlink_marks as rmk
 import radarlink_operators as rops
+import radarlink_overlay as ov
 from radarlink_basic import APP
 
 WHO = "radar PC"
@@ -231,8 +232,7 @@ class HandoverUI:
             m, sec = divmod(max(0, h.get("left_s") or 0), 60)
             txt = f"{h['name']} from {h['from_name']} {m}:{sec:02d}"
             p = (int(h["x"] - r), int(h["y"] + r + 14 * s))
-            cv2.putText(img, txt, p, cv2.FONT_HERSHEY_SIMPLEX, 0.42 * s, (0, 0, 0), max(1, int(s)) + 2, cv2.LINE_AA)
-            cv2.putText(img, txt, p, cv2.FONT_HERSHEY_SIMPLEX, 0.42 * s, col, max(1, int(s)), cv2.LINE_AA)
+            ov.outlined(img, txt, p, 0.42 * s, col, max(1, int(s)))
         return img
 
     def ho_near(self, x, y):

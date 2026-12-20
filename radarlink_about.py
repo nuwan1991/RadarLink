@@ -8,7 +8,7 @@ import base64, json, os, sys
 
 APP_NAME = "RadarLink"
 TAGLINE = "Radar Capture & Remote Monitoring"
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 DESIGNER = "LCDR (L) WKMND Bandara"
 CREDIT = f"{APP_NAME} by {DESIGNER}"
 DESIGNED_BY = f"Designed by {DESIGNER}"
@@ -105,7 +105,7 @@ GUIDE = [
         "Press + Track and touch the target, or right-click it. RadarLink follows it and shows bearing, range, speed, course and CPA. Good: followed well. Weak: new or often missing. Estimated: no echo at the moment, the position is predicted (broken outline).",
         "When the echo is not found again in time (30 s unless the administrator changed it) the track is marked as lost. Press Reposition and touch the target, or press Confirm or Delete.",
         "When you change the range on the radar, press the Range button and choose the new range. It is not needed when the radar sends its range on the serial cable. If the picture changes and the range was not entered, tracks are held until you choose the range or confirm it.",
-        "Administrator: draw areas to ignore over land and fixed objects (Overlay tab). Echoes inside them are not followed.",
+        "Administrator: draw areas to ignore over land and fixed objects (Overlay tab). Echoes inside them are not followed. With Black out, the area is also black on every screen, in recordings and in OceanEye, and the note Area blacked out is shown: echoes inside it, ships too, cannot be seen.",
     ]),
     ("AI suggestions", [
         "An AI put in the ai folder (an ONNX model or its own program) can suggest new targets with a dashed box and its certainty. Nothing is tracked until an operator accepts a suggestion. The administrator must approve an AI before it runs (AI tab); see docs/ai_guide.md.",

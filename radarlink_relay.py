@@ -33,6 +33,7 @@ Run it without window:  python radarlink_relay.py --nogui
 """
 import argparse, collections, hashlib, hmac, http.client, json, os, secrets, shutil, socket, ssl, sys, threading, time
 
+import radarlink_files as rfiles
 import radarlink_about as about
 import radarlink_release as rrel
 import radarlink_tls as rtls
@@ -50,7 +51,7 @@ BLOB_WAIT_S = 4
 HOP = {"connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te",
        "trailer", "transfer-encoding", "upgrade", "x-forwarded-for", "x-forwarded-proto", "x-rl-share",
        "x-rl-missing", "x-rl-blobs"}
-HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+HERE = rfiles.HERE
 
 
 # ---------------------------------------------------------------- shared helpers

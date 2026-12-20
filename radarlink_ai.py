@@ -544,14 +544,16 @@ def recorded(rec_dir, t0, t1, keys=None):
     return sorted(out, key=lambda r: r[0])
 
 
-def load_picture(path, keys=None):
+def load_picture(path, keys=None, strip=0):
+    """The recorded radar picture without its credit strip."""
+    import radarlink_record as rrec
     import radarlink_security as rsec
     try:
         with open(path, "rb") as f:
             data = rsec.read_data(f.read(), keys)               # ValueError: encrypted with an unknown key
     except OSError:
         return None
-    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+    return rrec.cut_image(cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR), int(strip or 0)) if data else None
 
 
 def test_on_recordings(folder, rec_dir, t0, t1, min_sure=50, every=1, progress=None, stop=None, keys=None):
@@ -565,7 +567,7 @@ def test_on_recordings(folder, rec_dir, t0, t1, min_sure=50, every=1, progress=N
         for i, (t, path, meta) in enumerate(pics):
             if stop and stop():
                 break
-            img = load_picture(path, keys)
+            img = load_picture(path, keys, meta.get("strip"))
             if img is None:
                 continue
             tracks = [x for x in meta.get("tracks") or [] if x.get("state") == "tracking"]
@@ -606,7 +608,7 @@ def export_training(rec_dir, t0, t1, out_dir, every=1, progress=None, stop=None,
         tracks = [x for x in meta.get("tracks") or [] if x.get("state") == "tracking" and x.get("quality") in ("good", "weak")]
         if not tracks:
             continue
-        img = load_picture(path, keys)
+        img = load_picture(path, keys, meta.get("strip"))
         if img is None:
             continue
         H, W = img.shape[:2]

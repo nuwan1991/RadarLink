@@ -9,7 +9,7 @@ RadarLink by LCDR (L) WKMND Bandara
 |---|---|
 | `RadarLink-Setup-<version>.exe` | Installer for a new PC. Run it again later to repair or update by hand. |
 | `RadarLink-<version>-update.rlu` | Signed update package: **Install update from file…** at a site, or offered to every site by the operations room relay. |
-| `RadarLink-Offline-<version>.exe` | One file that runs directly, with nothing to install and no internet. Put it in a folder of its own: settings, users and recordings are saved beside it. |
+| `RadarLink-Offline-<version>.exe` | One file that runs directly, with nothing to install and no internet. Settings, users, recordings and logs are kept in one folder beside it, **RadarLink data**. To move RadarLink to another place, move both. Files that versions before 2.2.2 left beside the exe are not used: RadarLink starts with new settings. |
 | `RadarLink-<version>-portable.zip` | Copy-and-run folder (also signed), for a PC where nothing can be installed. |
 
 The single-file exe unpacks itself to a temporary folder at each start, so it starts a few seconds slower. It has no

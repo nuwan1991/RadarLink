@@ -6,11 +6,12 @@ import datetime, os, subprocess, sys, threading, time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+import radarlink_files as rfiles
 import radarlink_ai as rai
 import radarlink_operators as rops
 from radarlink_basic import APP
 
-HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else rai.__file__))
+HERE = rfiles.HERE
 
 STATES = {"off": "Off", "missing": "No AI in the folder", "unapproved": "Waiting for approval", "error": "Fault",
           "waiting": "Waiting for a picture", "running": "Running", "slow": "Running, slow"}
