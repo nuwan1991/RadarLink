@@ -684,6 +684,16 @@ def make_handler(grabber, args, stats):
                     return v
             return None
 
+        def browser_mode(self):
+            """What is asking: "navigate" for a browser opening a page, another value for a page's own request, None for a program.
+            Browsers send Sec-Fetch-Mode only over https and to localhost; over plain http the other headers tell."""
+            mode = self.headers.get("Sec-Fetch-Mode")
+            if mode or "Mozilla/" not in (self.headers.get("User-Agent") or ""):
+                return mode
+            if self.command == "GET" and "text/html" in (self.headers.get("Accept") or ""):
+                return "navigate"
+            return "cors" if self.headers.get("Referer") or self.headers.get("Origin") else None
+
         def check_auth(self):
             """Signed in by the sign-in page (cookie) or by a password with each request (VLC, programs)."""
             self.who = OPEN
@@ -703,7 +713,7 @@ def make_handler(grabber, args, stats):
             if why == "locked":
                 self.send_json({"error": "Too many wrong passwords from this address - wait 5 minutes"}, 429)
                 return False
-            mode = self.headers.get("Sec-Fetch-Mode")             # sent by browsers only
+            mode = self.browser_mode()
             if mode == "navigate" and not header:                 # a page: to the sign-in page, then back
                 self.send_response(303)
                 self.send_header("Location", "/login?next=" + urllib.parse.quote(self.path, safe=""))
