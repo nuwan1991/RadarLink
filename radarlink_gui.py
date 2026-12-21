@@ -80,7 +80,7 @@ DEFAULTS = {
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
     "alert_pc": "off", "alert_oper": "off", "alert_view": "off",
     "alarms_to_oceaneye": False, "oe_on": True, "ai_on": False, "ai_min_sure": 50,
-    "login_idle_min": 30, "login_max_h": 12, "op_pin": False, "rec_encrypt": False,
+    "login_idle_min": 30, "login_max_h": 12, "op_pin": False, "rec_encrypt": False, "short_pw": False,
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "control_on": False, "control_port": "", "control_baud": 9600, "control_bytesize": 8,
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
@@ -1006,7 +1006,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
                 if ask_pw:
                     if vp.get() != vq.get():
                         raise ValueError("The two passwords are not the same")
-                    racc.check_password(vp.get())
+                    racc.check_password(vp.get(), short=self.short_pw())
                 out.update(name=n, password=vp.get(), role=vr.get())
                 d.destroy()
             except ValueError as e:
@@ -1457,7 +1457,20 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             return
         if len(self.lists["oe_keys"]) >= roe.MAX_KEYS:
             messagebox.showerror(APP, f"At most {roe.MAX_KEYS} keys"); return
-        rec, key = roe.new_key(name)
+        own = None
+        if self.short_pw():
+            while True:
+                own = simpledialog.askstring(APP, f"Type the key (at least {roe.SHORT_KEY} characters, trial).\n"
+                                                  "Leave it empty for a long random key.", parent=self)
+                if own is None:
+                    return
+                if not own:
+                    break
+                try:
+                    roe.check_own_key(own, self.lists["oe_keys"]); break
+                except ValueError as e:
+                    messagebox.showerror(APP, str(e), parent=self)
+        rec, key = roe.new_key(name, own or None)
         self.lists["oe_keys"].append(rec)
         self.sec("OceanEye key made", rec["name"])
         self.keys_changed()

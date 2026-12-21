@@ -8,7 +8,7 @@ import base64, json, os, sys
 
 APP_NAME = "RadarLink"
 TAGLINE = "Radar Capture & Remote Monitoring"
-VERSION = "2.2.2"
+VERSION = "2.2.3"
 DESIGNER = "LCDR (L) WKMND Bandara"
 CREDIT = f"{APP_NAME} by {DESIGNER}"
 DESIGNED_BY = f"Designed by {DESIGNER}"
@@ -117,6 +117,7 @@ GUIDE = [
     ]),
     ("Security", [
         "Web pages open a sign-in page; a sign-in ends after 30 minutes without use. Sign-ins, wrong passwords, settings and key changes are in the security log (Network tab).",
+        "Passwords need 8 characters. For a trial, 'Short passwords (trial)' (Network tab) allows 4, and OceanEye keys of 3 typed by the administrator. Turn it off before real use.",
         "Keys in the settings file are protected by Windows and can only be opened on this PC. Recordings can be encrypted (Recording tab): keep the recovery key shown once.",
     ]),
     ("Picture area", [

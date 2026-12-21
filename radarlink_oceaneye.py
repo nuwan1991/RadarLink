@@ -12,7 +12,7 @@
 * Track alarms are included only when "Send track alarms to OceanEye" is on.
 See docs/oceaneye_api.md.
 """
-import datetime, hashlib, hmac, secrets, shutil, time, uuid
+import datetime, hashlib, hmac, secrets, shutil, threading, time, uuid
 import radarlink_operators as rops
 import radarlink_release as rrelease
 
@@ -35,9 +35,25 @@ def _hash(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def new_key(name):
-    """-> (record to store, key to show once)."""
-    key = "rlk_" + secrets.token_urlsafe(24)
+SHORT_KEY = 3                 # own keys, only while 'Short passwords (trial)' is on
+FAIL_LIMIT, FAIL_WINDOW, LOCK_SECONDS = 10, 300, 300     # wrong keys from one address -> locked out
+
+
+def check_own_key(key, keys=()):
+    """A key typed by the administrator (trial): -> the key, or ValueError."""
+    key = str(key or "")
+    if len(key) < SHORT_KEY:
+        raise ValueError(f"Keys need at least {SHORT_KEY} characters")
+    if len(key) > 64 or not all(33 <= ord(c) < 127 for c in key):
+        raise ValueError("Use only letters, digits and signs, without spaces (at most 64)")
+    if any(k.get("hash") == _hash(key) for k in keys):
+        raise ValueError("There is already a key like this one")
+    return key
+
+
+def new_key(name, key=None):
+    """-> (record to store, key to show once). key: typed by the administrator, else a random one."""
+    key = key or "rlk_" + secrets.token_urlsafe(24)
     rec = {"id": secrets.token_hex(3), "name": " ".join(str(name or "OceanEye").split())[:40],
            "hash": _hash(key), "created": utc_iso(time.time()), "enabled": True}
     return rec, key
@@ -83,13 +99,32 @@ class Usage:
     def __init__(self):
         self.last = {}            # key id -> (time, client, path)
         self.refused = []         # (time, client, reason)
+        self.fails = {}           # client -> times of wrong keys
+        self.lock = threading.Lock()
 
     def used(self, rec, client, path):
         self.last[rec["id"]] = (time.time(), client.removeprefix("::ffff:"), path)
 
-    def refuse(self, client, reason):
-        self.refused.append((time.time(), client.removeprefix("::ffff:"), reason))
-        del self.refused[:-50]
+    def refuse(self, client, reason, wrong=False):
+        """wrong: a key was given but is not right - counts towards the lock-out."""
+        client, now = client.removeprefix("::ffff:"), time.time()
+        with self.lock:
+            self.refused.append((now, client, reason))
+            del self.refused[:-50]
+            if wrong:
+                self.fails.setdefault(client, []).append(now)
+
+    def locked(self, client):
+        """True while this address is locked out: FAIL_LIMIT wrong keys within FAIL_WINDOW."""
+        client, now = client.removeprefix("::ffff:"), time.time()
+        with self.lock:
+            f = [t for t in self.fails.get(client, []) if now - t < max(FAIL_WINDOW, LOCK_SECONDS)]
+            if f:
+                self.fails[client] = f
+            else:
+                self.fails.pop(client, None)
+            recent = [t for t in f if now - t < FAIL_WINDOW]
+            return len(recent) >= FAIL_LIMIT and now - f[-1] < LOCK_SECONDS
 
 
 # ---------------------------------------------------------------- documents

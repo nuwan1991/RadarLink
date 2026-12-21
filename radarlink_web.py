@@ -69,16 +69,19 @@ const RL={sec:[],id:x=>document.getElementById(x),SS:(()=>{try{return window.ses
   const i=document.createElement('textarea');i.value=t;document.body.append(i);i.select();try{document.execCommand('copy');}catch(e){}i.remove();},
  address(){const u=location.origin;RL.pop('Web address',d=>{RL.p(d,u,'ad');const i=document.createElement('img');i.alt='QR code';i.src='/qr.png?u='+encodeURIComponent(u);d.append(i);
   RL.p(d,'Open this address, or point a phone camera at the code, on a device in the same network. A user name and password may be needed.');},[['Copy',()=>RL.copy(u),true],['Close']]);},
+ account(){const[n,r]=RL.me;RL.pop('Account',d=>{RL.p(d,n,'ad');if(n.toLowerCase()!==r.toLowerCase())RL.p(d,r);},[['Web address',()=>RL.address()],['Sign out',()=>RL.out(),true],['Close']]);},
+ out(){RL.SS.removeItem('rl_al');fetch(location.origin+'/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>{if(!r.ok)throw 0;location.href='/login'+(RL.ses?'':'?out=1');})
+  .catch(()=>RL.pop('Not signed out',d=>RL.p(d,'The radar site did not answer. Try again, or close all browser windows.'),[['Close']]));},
  snapshot(){let f='';try{const v=JSON.parse(RL.LS.rl_lab);if(Array.isArray(v))f='&f='+(v.join(',')||'none');}catch(e){}
   const was=RL.LS.rl_snap||'1',go=l=>{RL.LS.rl_snap=l;window.open('/snapshot?labels='+l+(l==='1'?f:''),'_blank');};
   RL.pop('Snapshot',d=>RL.p(d,'What should the picture show? Both show the time and the operator.'),
    [['With tracks and labels',()=>go('1'),was==='1'],['Radar picture only',()=>go('0'),was==='0'],['Cancel']]);}};
-RL.id('rluser').onclick=RL.address;RL.id('snaplink').onclick=e=>{e.preventDefault();RL.snapshot();};
-RL.id('rlout').onclick=()=>{RL.SS.removeItem('rl_al');fetch(location.origin+'/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(()=>location.href='/login');};
+RL.id('rluser').onclick=()=>RL.me?RL.account():RL.address();RL.id('snaplink').onclick=e=>{e.preventDefault();RL.snapshot();};
+RL.id('rlout').onclick=()=>RL.out();
 document.addEventListener('keydown',e=>{if(e.key==='Escape')RL.id('rlpop').classList.remove('on');});
 fetch(location.origin+'/api/me').then(r=>r.json()).then(j=>{const R=j.roles.indexOf(j.role),N={admin:'Administrator',operator:'Operator',viewer:'Viewer'}[j.role]||j.role;
- RL.id('rlsite').textContent=j.site||'';if(j.login&&j.name)RL.id('rluser').textContent=j.name.toLowerCase()===j.role?N:j.name+' \u00b7 '+N;
- if(j.session)RL.id('rlout').style.display='';
+ RL.id('rlsite').textContent=j.site||'';RL.ses=j.session;
+ if(j.login&&j.name){const b=RL.id('rluser');RL.me=[j.name,N];b.textContent=j.name.toLowerCase()===j.role?N:j.name+' \u00b7 '+N;b.title='Your account: web address, sign out';RL.id('rlout').style.display='';}
  document.querySelectorAll('.rl-sec').forEach(e=>{const add=(t,title,text)=>{RL.sec.push(t);const b=document.createElement('button');b.className='warn';b.title=t;const x=document.createElement('span');x.className='tx';x.textContent=' '+t;b.append('\u26a0',x);
    b.onclick=()=>RL.pop(title,d=>RL.p(d,text),[['Close']]);e.append(b,' ');};
   if(!j.login)add('Sign-in is off','Sign-in is off','Anyone on the network can watch this site and change its settings. The administrator can turn on "Require sign-in" at the radar PC (Network tab).');
@@ -712,7 +715,7 @@ button{margin-top:16px;width:100%;font-size:16px;padding:9px;background:#1f7a3a;
 LOGIN_JS = r"""const q=new URLSearchParams(location.search),nx=q.get('next')||'/';
 const go=/^\/(?![\/\\])/.test(nx)?nx:'/';
 try{sessionStorage.removeItem('rl_al');}catch(e){}      // alerts start again as the administrator chose
-$=id=>document.getElementById(id);$('f').onsubmit=async ev=>{ev.preventDefault();$('b').disabled=true;$('m').textContent='';
+$=id=>document.getElementById(id);if(q.get('out'))$('o').style.display='';$('f').onsubmit=async ev=>{ev.preventDefault();$('b').disabled=true;$('m').textContent='';
  try{const r=await fetch(location.origin+'/login',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({name:$('n').value.trim(),password:$('p').value})});const j=await r.json();
   if(!r.ok)throw new Error(j.error||'Sign-in failed');location.replace(go);}
@@ -725,7 +728,9 @@ def login_page(site, https):
     body = (f'<form id="f"><h1>RadarLink</h1><div class="s">{E(site)}</div>'
             '<label for="n">User name</label><input id="n" autocomplete="username" required>'
             '<label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>'
-            f'<button id="b">Sign in</button><div id="m"></div>{warn}</form>')
+            f'<button id="b">Sign in</button><div id="m"></div>'
+            '<div id="o" class="w" style="display:none">You are signed out. On a shared computer, also close all browser '
+            f'windows: the browser may still remember your password.</div>{warn}</form>')
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>RadarLink - Sign in</title>
 <style>{LOGIN_CSS}</style></head><body>{body}<script>{LOGIN_JS}</script></body></html>"""

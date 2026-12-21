@@ -22,6 +22,7 @@ RANK = {r: i for i, r in enumerate(ROLES)}
 ITERATIONS = 200_000
 MAX_USERS = 50
 MIN_PASSWORD = 8
+SHORT_PASSWORD = 4        # while 'Short passwords (trial)' is on
 DEFAULT_USER, DEFAULT_PASSWORD = "radar", "changeme"
 FAIL_LIMIT, FAIL_WINDOW, LOCK_SECONDS = 10, 300, 300
 CACHE_SECONDS = 600
@@ -38,10 +39,12 @@ def check_name(name):
     return name
 
 
-def check_password(pw, allow_default=False):
+def check_password(pw, allow_default=False, short=False):
+    """short: the trial setting is on, so 4 characters are enough."""
     pw = str(pw or "")
-    if len(pw) < MIN_PASSWORD and not (allow_default and pw == DEFAULT_PASSWORD):
-        raise ValueError(f"Passwords need at least {MIN_PASSWORD} characters")
+    need = SHORT_PASSWORD if short else MIN_PASSWORD
+    if len(pw) < need and not (allow_default and pw == DEFAULT_PASSWORD):
+        raise ValueError(f"Passwords need at least {need} characters")
     return pw
 
 

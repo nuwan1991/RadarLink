@@ -43,6 +43,9 @@ not by address.
 
 Each OceanEye installation gets its own key. Create keys in the RadarLink window (OceanEye tab → New key…).
 A key is shown only once. Only a hash of it is stored. It can be turned off or deleted at any time.
+During a trial the administrator may type a short key of 3 or more characters instead of the long random one
+(setting "Short passwords (trial)"). After 10 wrong keys from one address within 5 minutes, that address is
+refused for 5 minutes (status 429), even with the right key.
 
 Send the key with every request, in any of these ways:
 
@@ -55,6 +58,7 @@ Authorization: Bearer rlk_...
 | Status | Meaning |
 |---|---|
 | 401 | Missing, wrong or turned-off key |
+| 429 | Too many wrong keys from this address - wait 5 minutes |
 | 403 | OceanEye interface turned off at the site, or alarms requested but not shared |
 | 404 | Unknown endpoint or unsupported API version |
 | 400 | Bad parameter |

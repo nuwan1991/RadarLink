@@ -1,6 +1,6 @@
 # RadarLink
 
-**RadarLink by LCDR (L) WKMND Bandara** · v2.2.2 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
+**RadarLink by LCDR (L) WKMND Bandara** · v2.2.3 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
 
 Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture card (UVC, appears as a camera) and streams it over IP to a remote location.
 
@@ -80,7 +80,7 @@ Every user, also without the administrator sign-in, can choose for their own scr
   chose otherwise for the radar PC, web operators or web viewers (Overlay tab or Settings page). Tracks keep their alert
   colour and every alert is still written to the history.
 - **Snapshot**: with tracks and labels, or the radar picture only. The live picture does not change.
-- **Web address**: at the bottom of the basic screen, with Copy and a code for a phone camera; on the web page press your name.
+- **Web address**: at the bottom of the basic screen, with Copy and a code for a phone camera; on the web page press your name, then **Web address**.
   It follows a change of the IP address within about 15 seconds. The administrator is told, also when the certificate must be renewed.
 
 In full screen the menu is at the top and hides after 5 seconds.
@@ -149,11 +149,15 @@ Network address, port and sign-in can only be changed in the window on the radar
 **If sign-in is off, anyone who can open the page can change the settings** — the page shows a warning.
 
 ### Security
-- **Sign-in page**: web pages open a sign-in page, with **Sign out** at the top. A sign-in ends after 30 minutes
+- **Sign-in page**: web pages open a sign-in page, with **Sign out** at the top and in the menu under your name. A sign-in ends after 30 minutes
   without use (an open live view counts as use) and after 12 hours at most (Network tab), and when the user's
   password or role changes. VLC, OceanEye and other programs still send the password with each request.
 - **HTTPS** is on for new installations. Sites that had it off keep it off, with a warning in the window and on every page.
   With HTTPS on, an address opened with `http://` is sent on to `https://` by itself.
+- **Passwords** need at least 8 characters. For a trial, **Short passwords (trial)** (Network tab) allows 4 characters
+  and OceanEye keys of 3 characters typed by the administrator. Passwords and keys already set keep working when it is
+  turned off; the window warns while it is on. Turn it off and set long passwords and keys before real use.
+- **Lock-out**: 10 wrong passwords, or 10 wrong OceanEye keys, from one address within 5 minutes lock that address out for 5 minutes.
 - **Security log** (`security_log.csv`, Network tab): sign-ins, wrong passwords, lock-outs, log outs, users,
   settings, keys and AI approvals, with who and from where. Passwords and keys are never written to it.
 - **Keys protected by Windows**: the relay site key, control password and recording keys in `radarlink_config.json`

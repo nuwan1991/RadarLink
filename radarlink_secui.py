@@ -11,7 +11,7 @@ import radarlink_security as rsec
 from radarlink_basic import APP
 
 # settings whose change is written to the security log when saved in the window
-WATCH = ("auth", "https_on", "basic_on", "op_pin", "rec_encrypt", "login_idle_min", "login_max_h", "host", "port",
+WATCH = ("auth", "https_on", "basic_on", "op_pin", "short_pw", "rec_encrypt", "login_idle_min", "login_max_h", "host", "port",
          "relay_on", "relay_host", "relay_share", "link_max", "data_limit_gb", "ho_on", "ho_url", "oe_on", "control_on", "ai_on",
          "rec_on", "rec_dir", "alert_pc", "alert_oper", "alert_view")
 SECRET_NAMES = {"relay_key": "relay site key", "control_password": "control password", "rec_key": "recording keys"}
@@ -48,11 +48,13 @@ class SecUI:
         ttk.Button(f, text="Apply", command=lambda: self.apply_live(("login_idle_min", "login_max_h"), "Sign-in limits")
                    ).pack(side="left", padx=4)
         self.check(t, r, "Operators need a PIN to go on duty", "op_pin", cfg); r += 1
+        self.check(t, r, "Short passwords (trial): 4-character passwords, own OceanEye keys", "short_pw", cfg); r += 1
         bf = ttk.Frame(t); bf.grid(row=r, column=0, columnspan=3, sticky="w", pady=2); r += 1
         ttk.Button(bf, text="Security log", command=self.seclog_open).pack(side="left")
         self.lbl_sec = ttk.Label(t, text="", foreground="#c62828", wraplength=320, justify="left", font=("Segoe UI", 9, "bold"))
         self.lbl_sec.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         self.v["op_pin"].trace_add("write", lambda *_: self.op_pin_changed())
+        self.v["short_pw"].trace_add("write", lambda *_: self.short_pw_changed())
         self.v["auth"].trace_add("write", lambda *_: self.show_sec())         # HTTPS: traced in build_network
         return r
 
@@ -63,12 +65,22 @@ class SecUI:
         self.save_cfg(quiet=True)
         self.set_status("Operators now need a PIN" if on else "Operator PIN turned off")
 
+    def short_pw(self):
+        return bool("short_pw" in self.v and self.v["short_pw"].get())
+
+    def short_pw_changed(self):
+        self.save_cfg(quiet=True); self.show_sec()
+        self.set_status("Short passwords allowed (trial)" if self.short_pw() else
+                        "Passwords need 8 characters again (passwords already set keep working)")
+
     def sec_warnings(self):
         w = []
         if not self.v["auth"].get() or not self.lists["users"]:
             w.append("⚠ Sign-in is off: anyone on the network can watch and change settings.")
         if not self.v["https_on"].get():
             w.append("⚠ HTTPS is off: pictures and passwords cross the network unencrypted.")
+        if self.short_pw():
+            w.append("⚠ Short passwords (trial) is on: before real use, turn it off and set long passwords and keys.")
         if self.lost_keys:
             w.append("⚠ Enter again (settings came from another PC): " + ", ".join(LOST_NAMES[k] for k in self.lost_keys) + ".")
         return w

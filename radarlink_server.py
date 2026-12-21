@@ -677,10 +677,10 @@ def make_handler(grabber, args, stats):
             if args.verbose:
                 super().log_message(fmt, *a)
 
-        def token(self):
+        def token(self, name=cookie):
             for part in (self.headers.get("Cookie") or "").split(";"):
                 k, _, v = part.strip().partition("=")
-                if k == cookie:
+                if k == name:
                     return v
             return None
 
@@ -705,7 +705,9 @@ def make_handler(grabber, args, stats):
                 return True
             if gone == "timeout":
                 seclog.add("signed out: time limit", "", self.peer())
-            header = self.headers.get("Authorization")
+            header, mode = self.headers.get("Authorization"), self.browser_mode()
+            if mode and self.token(cookie + "_out"):             # signed out, but the browser still sends the password
+                header = None
             user, why = accounts.login(header, self.peer()) if header else (None, "missing")
             if user:
                 self.who = {"name": user["name"], "role": user["role"]}
@@ -713,14 +715,13 @@ def make_handler(grabber, args, stats):
             if why == "locked":
                 self.send_json({"error": "Too many wrong passwords from this address - wait 5 minutes"}, 429)
                 return False
-            mode = self.browser_mode()
-            if mode == "navigate" and not header:                 # a page: to the sign-in page, then back
+            if mode == "navigate":                                # a page: to the sign-in page, then back
                 self.send_response(303)
                 self.send_header("Location", "/login?next=" + urllib.parse.quote(self.path, safe=""))
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return False
-            if mode and not header:                               # a page's own request: the page goes to sign in
+            if mode:                                              # a page's own request: the page goes to sign in
                 self.send_json({"error": "Sign in again", "login": "/login"}, 401)
                 return False
             body = b"Login needed"
@@ -836,6 +837,8 @@ def make_handler(grabber, args, stats):
                 seclog.add("log out", s["name"], self.peer())
             body = b'{"ok": true}'
             self.send_response(200)
+            # a browser that was asked by the password box goes on sending it: not accepted until the browser is closed
+            self.send_header("Set-Cookie", f"{cookie}_out=1; Path=/; HttpOnly; SameSite=Lax")
             self.send_header("Set-Cookie", f"{cookie}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
             self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body)
@@ -1302,9 +1305,15 @@ def make_handler(grabber, args, stats):
             usage, client = stats["oe_usage"], self.peer()
             if not args.oe_on:
                 self.send_json({"error": "The OceanEye interface is turned off at this site"}, 403); return
-            key = roe.check_key(args.oe_keys, roe.presented_key(self.headers, q))
+            if usage.locked(client):
+                usage.refuse(client, "locked out: too many wrong keys")
+                self.send_json({"error": "Too many wrong access keys from this address - wait 5 minutes"}, 429); return
+            given = roe.presented_key(self.headers, q)
+            key = roe.check_key(args.oe_keys, given)
             if not key:
-                usage.refuse(client, "missing or wrong key")
+                usage.refuse(client, "wrong key" if given else "missing key", wrong=bool(given))
+                if given and usage.locked(client):
+                    seclog.add("OceanEye key refused", "", client, "too many wrong keys from this address - locked out 5 minutes")
                 time.sleep(0.5)                                  # slow down guessing
                 self.send_json({"error": "Missing or wrong access key"}, 401); return
             if not (path + "/").startswith(roe.PREFIX + "/"):
