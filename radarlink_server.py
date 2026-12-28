@@ -52,6 +52,7 @@ import radarlink_relay as rrel
 import radarlink_security as rsec
 import radarlink_release as rrelease
 import radarlink_serial as rser
+import radarlink_sources as rsrc
 import radarlink_tls as rtls
 import radarlink_ai as rai
 import radarlink_marks as rmk
@@ -73,7 +74,7 @@ def local_time(t, a):
 
 
 class Grabber(threading.Thread):
-    """Continuously reads the capture card; auto-reconnects on failure."""
+    """Continuously reads the picture source (capture card, or this PC's screen); auto-reconnects on failure."""
 
     def __init__(self, args):
         super().__init__(daemon=True)
@@ -101,6 +102,9 @@ class Grabber(threading.Thread):
         self.tracker = None        # manual tracks (radarlink_tracks.Tracker)
         self.spots = {}            # where the labels were on the last picture
         self.ai = None             # the replaceable AI (radarlink_ai.Runner)
+        self.still = rsrc.StillWatch()
+        self.problem = ""          # why there is no picture, in plain words (screen sources)
+        self.other_radar = False   # another source was chosen: the last picture must not stay
         self.stop_event = threading.Event()
         self.reopen_event = threading.Event()   # set to re-open the device with new settings
 
@@ -112,7 +116,30 @@ class Grabber(threading.Thread):
         with self.cond:
             self.cond.notify_all()
 
+    def source(self):
+        """The named picture source in use; None = the capture card number of the settings."""
+        return rsrc.find(self.a.sources, self.a.source)
+
+    def frozen(self):
+        """Seconds since the picture last changed when that is too long (the administrator sets the limit), else 0."""
+        a = self.a
+        if not a.frozen_on or not self.connected or time.time() - self.last_frame_time > 5:
+            return 0
+        s = self.still.seconds()
+        return int(s) if s >= a.frozen_s else 0
+
+    def blank(self):
+        """No picture, as at the start."""
+        with self.cond:
+            self.frame = self.clean_frame = self.full_frame = self.raw = self.jpeg = self.clean_jpeg = self.png = None
+            self.out_size, self.last_frame_time = (0, 0), 0.0
+            self.frame_id += 1
+            self.cond.notify_all()
+
     def open(self):
+        src = self.source()
+        if src and src["kind"] in rsrc.SCREEN:
+            return rsrc.ScreenCap(src, lambda: max(self.a.fps, self.a.vcam_fps if self.a.vcam_on else 0))
         backend = cv2.CAP_ANY
         if sys.platform.startswith("win"):
             backend = cv2.CAP_DSHOW
@@ -256,26 +283,38 @@ class Grabber(threading.Thread):
     def run(self):
         interval = 1.0 / self.a.fps
         while not self.stop_event.is_set():
+            if self.a.source_busy:                            # the settings of another source are being put in place
+                time.sleep(0.02); continue
             self.reopen_event.clear()
+            self.still.reset()
+            if self.other_radar:
+                self.other_radar = False
+                self.blank()
+            src = self.source()
+            what = f"picture source '{src['name']}'" if src else f"capture device {self.a.device}"
             cap = self.open()
+            self.problem = getattr(cap, "error", "")
             if not cap.isOpened():
-                print(f"[!] Cannot open capture device {self.a.device}, retrying in 3s")
+                print(f"[!] Cannot open {what}, retrying in 3s. {self.problem}")
+                cap.release()
                 self.connected = False
                 self.reopen_event.wait(3)
                 continue
             w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)); h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            print(f"[+] Capture device {self.a.device} opened at {w}x{h}")
+            print(f"[+] {what[0].upper() + what[1:]} opened at {w}x{h}")
             self.connected = True
             self.resolution = (w, h)
-            fails, t_prev, last_sent = 0, time.time(), 0.0
+            fails, lost, t_prev, last_sent = 0, 0.0, time.time(), 0.0
             while not self.stop_event.is_set():
                 if self.reopen_event.is_set():
-                    print("[+] Re-opening capture device with new settings")
+                    print("[+] Re-opening the picture source with new settings")
                     break
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     fails += 1
-                    if fails > 30:
+                    self.problem = getattr(cap, "error", "")
+                    lost = time.time() if fails == 1 else lost
+                    if fails > 30 or self.problem and time.time() - lost > 2:      # a closed window is known at once
                         print("[!] Lost video signal, reconnecting...")
                         break
                     time.sleep(0.05)
@@ -292,6 +331,9 @@ class Grabber(threading.Thread):
                 except cv2.error as e:
                     print(f"[!] Processing error: {e}")
                     continue
+                if self.reopen_event.is_set():
+                    continue                              # may be a mix of two sources
+                self.still.look(self._full_next if self._full_next is not None else out)
                 q = [cv2.IMWRITE_JPEG_QUALITY, self.a.quality]
                 ok, buf = cv2.imencode(".jpg", burned if burned is not None else out, q)
                 if not ok:
@@ -349,8 +391,8 @@ def effective_geometry(a, hub, out_w, out_h):
 # effect: live = applies at once, reopen = capture device re-opened, serial = serial port re-opened
 ALERTS = ("off", "message", "full")                    # how alerts start on a screen: none, message only, message and sound
 SPEC = {
-    "device": (int, 0, 20, "reopen"), "width": (int, 160, 4096, "reopen"),
-    "height": (int, 120, 4096, "reopen"), "mjpg": (bool, None, None, "reopen"),
+    "device": (int, 0, 20, "reopen"), "width": (int, 160, 8192, "reopen"),
+    "height": (int, 120, 8192, "reopen"), "mjpg": (bool, None, None, "reopen"),
     "fps": (float, 0.1, 30, "live"), "quality": (int, 10, 100, "live"),
     "scale": (float, 0.1, 1.0, "live"), "timestamp": (bool, None, None, "live"),
     "tz_offset_h": (float, -12, 14, "live"), "tz_label": (str, None, None, "live"),
@@ -378,6 +420,7 @@ SPEC = {
     "ho_wait_min": (int, rho.WAITS[0], rho.WAITS[1], "live"),
     "alarms_to_oceaneye": (bool, None, None, "live"),
     "alert_pc": (str, ALERTS, None, "live"), "alert_oper": (str, ALERTS, None, "live"), "alert_view": (str, ALERTS, None, "live"),
+    "frozen_on": (bool, None, None, "live"), "frozen_s": (int, 10, 3600, "live"),
     "site_name": (str, None, None, "live"), "site_lat": (float, -90, 90, "live"),
     "site_lon": (float, -180, 180, "live"),
     "serial_on": (bool, None, None, "serial"), "serial_port": (str, None, None, "serial"),
@@ -385,6 +428,7 @@ SPEC = {
 }
 
 DEFAULTS = {
+    "sources": [], "source": "", "source_busy": False, "frozen_on": True, "frozen_s": 60,       # radarlink_sources
     "area_mode": None, "circle": None, "boxes": [], "box_threshold": 3.0,
     "range_nm": 6.0, "orientation": "N", "north_corr": 0.0, "rsd_auto": True,
     "vector_min": 6.0, "cpa_nm": 0.5, "tcpa_min": 20.0, "labels": True,
@@ -428,6 +472,13 @@ def init_args(a):
     if not hasattr(a, "serial_on"):
         a.serial_on = bool(a.serial_port)
     a.boxes = ov.validate_boxes(a.boxes or [])
+    try:
+        a.sources = rsrc.validate(a.sources or [])
+    except ValueError as e:
+        print(f"[!] {e} - picture sources left out")
+        a.sources = []
+    if not rsrc.find(a.sources, a.source):
+        a.source = ""
     try:
         a.ignore_areas = rtrk.validate_areas(a.ignore_areas or [])
     except ValueError as e:
@@ -490,7 +541,7 @@ def current_settings(a):
             "trk_coast_s": a.trk_coast_s, "trk_trail_min": a.trk_trail_min, "ignore_areas": a.ignore_areas, "label_fields": a.label_fields, "ai_on": a.ai_on, "ai_min_sure": a.ai_min_sure,
             "login_idle_min": a.login_idle_min, "login_max_h": a.login_max_h,
             "link_max": a.link_max, "data_limit_gb": a.data_limit_gb, "ho_wait_min": a.ho_wait_min,
-            "alarms_to_oceaneye": bool(a.alarms_to_oceaneye),
+            "alarms_to_oceaneye": bool(a.alarms_to_oceaneye), "frozen_on": bool(a.frozen_on), "frozen_s": a.frozen_s,
             "alert_pc": a.alert_pc, "alert_oper": a.alert_oper, "alert_view": a.alert_view,
             "site_name": a.site_name, "site_lat": a.site_lat, "site_lon": a.site_lon, "site_id": a.site_id,
             "serial_on": bool(a.serial_on), "serial_port": a.serial_port or "",
@@ -507,6 +558,9 @@ def save_config(a):
     except (OSError, ValueError):
         cfg = {}
     cfg.update(current_settings(a))
+    if a.sources and not a.source_busy:            # changes of the picture settings belong to the source in use
+        a.sources = rsrc.remember(a.sources, a.source, current_settings(a))
+        cfg["sources"], cfg["source"] = a.sources, a.source
     cfg["crop_on"] = a.area_mode == "box"          # older versions read this
     if getattr(a, "ho_sites", None) is not None:   # a site paired while running; keys protected by Windows
         cfg["ho_sites"] = rsec.protect_cfg({"ho_sites": a.ho_sites})["ho_sites"]
@@ -543,6 +597,9 @@ def apply_settings(a, grabber, hub, stats, updates, who=None, addr=""):
         if k == "rec_interval" and v not in rrec.INTERVALS:
             raise ValueError("'rec_interval' must be one of " + ", ".join(map(str, rrec.INTERVALS)) + " seconds")
         clean[k] = v
+    src = rsrc.find(a.sources, a.source)
+    if src and src["kind"] in rsrc.SCREEN and not a.source_busy and any(k in clean and clean[k] != getattr(a, k) for k in ("device", "width", "height", "mjpg")):
+        raise ValueError("The radar picture is taken from the screen of the radar PC. It can be changed only there (Capture tab).")
     picture_keys = ("png_colours", "device", "width", "height", "area_mode")
     if "png_palette" not in clean and any(k in clean and clean[k] != getattr(a, k) for k in picture_keys):
         clean["png_palette"] = []        # different picture or number of colours: learn the colours again
@@ -566,6 +623,31 @@ def apply_settings(a, grabber, hub, stats, updates, who=None, addr=""):
     if who is not None and stats.get("seclog"):
         stats["seclog"].add("settings changed", who, addr, settings_text(clean))
     return sorted(effects)
+
+
+def select_source(a, grabber, hub, stats, sid, who=""):
+    """Use another named picture source with its own circle, range, position ... Only from the window at the PC."""
+    new = rsrc.find(a.sources, sid)
+    if not new:
+        raise ValueError("This picture source no longer exists")
+    old, was = rsrc.find(a.sources, a.source), (a.site_lat, a.site_lon)
+    a.sources = rsrc.remember(a.sources, a.source, current_settings(a))
+    new = rsrc.find(a.sources, sid)
+    a.source_busy = True
+    try:
+        apply_settings(a, grabber, hub, stats, dict(rsrc.select(new), png_palette=[]))
+        a.source = sid
+        grabber.other_radar = True
+    finally:
+        a.source_busy = False
+        grabber.reopen()
+    if grabber.tracker:
+        grabber.tracker.other_radar(was, (a.site_lat, a.site_lon), who)
+    save_config(a)
+    if a.operators:
+        a.operators.log("picture source changed", f"{old['name'] if old else 'capture device'} to {new['name']}")
+    if stats.get("seclog"):
+        stats["seclog"].add("picture source changed", who, "", new["name"])
 
 
 def settings_text(changes):
@@ -1147,7 +1229,7 @@ def make_handler(grabber, args, stats):
                     "local": local_time(t, args) if t else "",
                     "jpeg_kb": round(len(grabber.clean_jpeg or b"") / 1024, 1),
                     "png_kb": round(len(grabber.png) / 1024, 1) if grabber.png else None,
-                    "width": grabber.out_size[0], "height": grabber.out_size[1],
+                    "width": grabber.out_size[0], "height": grabber.out_size[1], "frozen_s": grabber.frozen(),
                 })
             elif path == "/live":
                 self.live(q)
@@ -1229,9 +1311,9 @@ def make_handler(grabber, args, stats):
             try:
                 while not grabber.stop_event.is_set():
                     fid, jpg, t = grabber.wait_frame(last, clean=clean, png=png)
-                    if jpg is None or fid == last:
+                    same, last = fid == last, fid
+                    if same or jpg is None:
                         continue
-                    last = fid
                     ctype = b"image/png" if jpg[:4] == b"\x89PNG" else b"image/jpeg"
                     self.wfile.write(b"--frame\r\nContent-Type: " + ctype + b"\r\n")
                     self.wfile.write(f"Content-Length: {len(jpg)}\r\nX-Timestamp: {t:.3f}\r\n"

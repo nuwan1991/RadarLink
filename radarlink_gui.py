@@ -44,6 +44,8 @@ import radarlink_record as rrec
 import radarlink_release as rrelease
 import radarlink_server as rs
 import radarlink_serial as rser
+import radarlink_sources as rsrc
+import radarlink_sourceui as rsrcui
 import radarlink_splash as rsplash
 import radarlink_marks as rmk
 import radarlink_marksui as rmarksui
@@ -51,9 +53,11 @@ import radarlink_aiui as raiui
 import radarlink_live as rlive
 import radarlink_handover as rho
 import radarlink_houi as rhoui
+import radarlink_layout as rlayout
 import radarlink_secui as rsecui
 import radarlink_security as rsec
 import radarlink_tracks as rtrk
+import radarlink_transferui as rtransferui
 import radarlink_vcam as vcam
 import radarlink_viewui as rviewui
 
@@ -79,14 +83,14 @@ DEFAULTS = {
     "burn_overlay": False, "burn_boxes": False,
     "trk_min_sat": 60, "trk_min_val": 70, "trk_max_kn": 50.0, "trk_coast_s": 30.0, "trk_trail_min": 10.0,
     "alert_pc": "off", "alert_oper": "off", "alert_view": "off",
-    "alarms_to_oceaneye": False, "oe_on": True, "ai_on": False, "ai_min_sure": 50,
+    "frozen_on": True, "frozen_s": 60, "alarms_to_oceaneye": False, "oe_on": True, "ai_on": False, "ai_min_sure": 50,
     "login_idle_min": 30, "login_max_h": 12, "op_pin": False, "rec_encrypt": False, "short_pw": False,
     "site_name": "Radar site", "site_lat": 0.0, "site_lon": 0.0,
     "control_on": False, "control_port": "", "control_baud": 9600, "control_bytesize": 8,
     "control_parity": "none", "control_stopbits": 1.0, "control_flow": "none",
     "control_line_ending": "CRLF", "control_password": "", "control_idle_min": 30.0,
 }
-LISTS = {"boxes": [], "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "control_commands": [], "png_palette": [], "oe_keys": [], "users": [], "ho_sites": []}          # list settings (not shown as single fields)
+LISTS = {"sources": [], "boxes": [], "ignore_areas": [], "label_fields": list(rmk.LABEL_DEFAULT), "control_commands": [], "png_palette": [], "oe_keys": [], "users": [], "ho_sites": []}          # list settings (not shown as single fields)
 RESOLUTIONS = ["640x480", "800x600", "1024x768", "1280x720", "1280x1024",
                "1366x768", "1600x1200", "1920x1080"]
 AREA_KEYS = ("area_mode", "crop_x", "crop_y", "crop_w", "crop_h", "circle_cx", "circle_cy", "circle_r",
@@ -110,7 +114,7 @@ def alarm_beep():
         pass
 
 
-class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.HandoverUI, rviewui.ViewUI, tk.Tk):
+class App(rlayout.LayoutUI, rsrcui.SourceUI, rtransferui.TransferUI, rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.HandoverUI, rviewui.ViewUI, tk.Tk):
     def __init__(self):
         super().__init__()
         gc.disable()                                          # done in tick(), see clean_up()
@@ -132,6 +136,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         self.v = {}
         cfg = dict(DEFAULTS)
         cfg.update(LISTS)
+        self.new_here = not os.path.exists(CONFIG)            # the first start on this PC
         cfg.update(self.load_cfg())
         if not cfg.get("users") and cfg.get("user"):          # settings from v1: one user, plain password
             pw = cfg.get("password") or racc.DEFAULT_PASSWORD
@@ -140,6 +145,8 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             except ValueError:
                 cfg["users"] = []
         self.lists = {k: list(cfg.get(k) or []) for k in LISTS}
+        self.source_id = str(cfg.get("source") or "")
+        self.check_sources(cfg)
         self.lists["ho_sites"] = rho.saved_sites(self.lists["ho_sites"])   # an incomplete entry must not stop the program
         self.lost_keys = getattr(self, "lost_keys", [])
         self.panel_open = bool(cfg.get("panel_open", True))
@@ -192,6 +199,8 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
                        "entered again (an admin, in the settings):\n\n" + "\n".join("- " + rsecui.LOST_NAMES[k] for k in self.lost_keys)
                        + ("\n\nFor encrypted recordings: Recording tab, Enter a recovery key." if "rec_key" in self.lost_keys else "")))
         self.after(100, self.focus_force)
+        if self.new_here:
+            self.after(400, self.welcome)
 
     # ---------- config ----------
     def load_cfg(self):
@@ -234,6 +243,8 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             self.lists["png_palette"] = list(self.g.a.png_palette)
             self.lists["ho_sites"] = [dict(s) for s in self.g.a.ho_sites]   # a site may have been paired meanwhile
         cfg.update({k: list(v) for k, v in self.lists.items()})
+        self.lists["sources"] = cfg["sources"] = rsrc.remember(self.lists["sources"], self.source_id, cfg)   # they belong to the source in use
+        cfg["source"] = self.source_id
         cfg["panel_open"] = self.panel_open
         cfg["view"] = dict(self.view_before or self.view_on)
         cfg["site_id"] = self.site_id
@@ -272,6 +283,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         a.crop_box = [c["crop_x"], c["crop_y"], c["crop_w"], c["crop_h"]]
         a.circle = [c["circle_cx"], c["circle_cy"], c["circle_r"]]
         a.boxes = list(c["boxes"])
+        a.sources, a.source = [dict(x) for x in c["sources"]], self.source_id
         a.ignore_areas = list(c["ignore_areas"])
         a.label_fields = list(c["label_fields"])
         a.control_commands = list(c["control_commands"])
@@ -363,29 +375,24 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         elif "clam" in style.theme_names():
             style.theme_use("clam")
 
-        top = self.top_bar = ttk.Frame(self, padding=6); top.pack(fill="x")
-        self.btn_start = ttk.Button(top, text="▶ Start streaming", command=self.start)
-        self.btn_start.pack(side="left")
-        self.btn_stop = ttk.Button(top, text="■ Stop", command=self.stop, state="disabled")
-        self.btn_stop.pack(side="left", padx=4)
-        ttk.Button(top, text="Apply and restart", command=self.apply).pack(side="left", padx=4)
-        ttk.Button(top, text="Save settings", command=self.save_cfg).pack(side="left", padx=4)
-        ttk.Button(top, text="Open web viewer", command=self.open_browser).pack(side="left", padx=4)
-        ttk.Button(top, text="Snapshot…", command=self.snapshot_menu).pack(side="left", padx=4)
-        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=6)
-        self.btn_panel = ttk.Button(top, text="", command=self.toggle_panel)
-        self.btn_panel.pack(side="left")
-        ttk.Button(top, text="⛶ Full screen", command=self.toggle_full).pack(side="left", padx=4)
-        self.lbl_state = tk.Label(top, text="  STOPPED  ", bg="#777", fg="white",
-                                  font=("Segoe UI", 10, "bold"))
-        self.lbl_state.pack(side="right")
-
-        sb = self.status_bar = ttk.Frame(self, padding=(6, 2)); sb.pack(fill="x", side="bottom")
-        self.build_address(sb)
-        self.lbl_stats = ttk.Label(sb, text="")
-        self.lbl_stats.pack(side="left")
-        self.lbl_msg = ttk.Label(sb, text=about.COPYRIGHT, foreground="#555")
-        self.lbl_msg.pack(side="right")
+        style.configure("Big.TButton", font=("Segoe UI", 11), padding=(9, 8), width=0)
+        style.configure("Side.TButton", font=("Segoe UI", 10), padding=(6, 3), width=0)
+        mk = lambda text, cmd: ttk.Button(self, text=text, command=cmd)
+        W = self.w = {}                                       # every button of the window; where they are: radarlink_layout
+        self.btn_start = W["start"] = mk("▶ Start streaming", self.start)
+        self.btn_stop = W["stop"] = mk("■ Stop", self.stop); self.btn_stop.config(state="disabled")
+        W["apply"] = mk("Apply and restart", self.apply)
+        W["save"] = mk("Save settings", self.save_cfg)
+        W["web"] = mk("Open web viewer", self.open_browser)
+        W["snap"] = mk("Snapshot ▾", self.snapshot_menu)
+        self.btn_panel = W["panel"] = mk("", self.toggle_panel)
+        W["full"] = mk("⛶ Full screen", lambda: self.toggle_full(True))
+        self.lbl_state = W["state"] = tk.Label(self, text="  STOPPED  ", bg="#777", fg="white", font=("Segoe UI", 11, "bold"), pady=6)
+        self.lbl_site = W["site"] = ttk.Label(self, text="", font=("Segoe UI", 12, "bold"))
+        self.lbl_time = W["time"] = ttk.Label(self, text="", font=("Segoe UI", 10))
+        W["addr"] = self.build_address(self)
+        self.lbl_stats = W["stats"] = ttk.Label(self, text="", justify="left")
+        self.lbl_msg = W["msg"] = ttk.Label(self, text=about.COPYRIGHT, foreground="#555", justify="left")
 
         self.body = body = ttk.PanedWindow(self, orient="horizontal"); body.pack(fill="both", expand=True)
         self.left = left = ttk.Frame(body, padding=4); body.add(left, weight=0)
@@ -399,40 +406,35 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         self.build_about(nb)
 
         # --- Preview (right): fills the window; zoom/pan change only this view, never the picture sent
-        pr = self.zoom_bar = ttk.Frame(right); pr.pack(fill="x", side="bottom", pady=(2, 0))
-        ttk.Button(pr, text="−", width=3, command=lambda: self.zoom_by(1 / 1.25)).pack(side="left")
-        ttk.Button(pr, text="+", width=3, command=lambda: self.zoom_by(1.25)).pack(side="left", padx=2)
-        ttk.Button(pr, text="Fit", width=4, command=self.zoom_fit).pack(side="left")
-        self.btn_range = ttk.Button(pr, text="Range", command=self.range_menu); self.btn_range.pack(side="left", padx=(10, 4))
-        ttk.Button(pr, text="Mark ▾", command=self.mark_menu).pack(side="left")
-        self.lbl_zoom = ttk.Label(pr, text="100%", width=6, anchor="e"); self.lbl_zoom.pack(side="left", padx=4)
-        self.view_bar(pr)
+        W["zo"], W["zi"] = mk("−", lambda: self.zoom_by(1 / 1.25)), mk("+", lambda: self.zoom_by(1.25))
+        W["fit"] = mk("Fit", self.zoom_fit)
+        self.btn_range = W["range"] = mk("Range", self.range_menu)
+        W["mark"] = mk("Mark ▾", self.mark_menu)
+        self.lbl_zoom = W["zoom"] = ttk.Label(self, text="100%", width=6, anchor="e")
+        self.view_buttons()
         self.show_preview = tk.BooleanVar(value=True)
-        ttk.Checkbutton(pr, text="Show preview", variable=self.show_preview).pack(side="right")
+        W["preview"] = ttk.Checkbutton(self, text="Show preview", variable=self.show_preview)
         self.preview_overlay = tk.BooleanVar(value=True)
-        ttk.Label(pr, text="Wheel: zoom · Drag: move · Right-click: tracks", foreground="#666").pack(side="left", padx=10)
-        self.alarm_bar = tk.Frame(right, bg="#8a1010")
+        W["tip"] = ttk.Label(self, text="Wheel: zoom · Drag: move · Right-click: tracks", foreground="#666")
+        self.alarm_bar = tk.Frame(self, bg="#8a1010")
         self.alarm_txt = tk.Label(self.alarm_bar, bg="#8a1010", fg="white", font=("Segoe UI", 10, "bold"),
                                   justify="left", anchor="w")
         self.alarm_txt.pack(side="left", fill="x", expand=True, padx=6, pady=3)
         self.btn_check = ttk.Button(self.alarm_bar, text="Check range ▾", command=self.range_menu)
         ttk.Button(self.alarm_bar, text="✕ Silence", command=self.close_alarms).pack(side="right", padx=4, pady=2)
-        self.trk_frame = ttk.Frame(right)
+        self.trk_frame = ttk.Frame(self)
         cols = ("name", "type", "ident", "brg", "dist", "spd", "crs", "cpa", "tcpa", "state", "note")
         self.tv_trk = ttk.Treeview(self.trk_frame, columns=cols, height=4, selectmode="browse")
-        self.tv_trk.heading("#0", text="No."); self.tv_trk.column("#0", width=75, stretch=False)
-        for c, w, txt in zip(cols, (110, 75, 70, 70, 75, 70, 65, 65, 70, 80, 110),
-                             ("Name", "Type", "Identity", "Bearing (°)", "Range (NM)", "Speed (kn)", "Course (°)", "CPA (NM)", "TCPA (min)", "State", "Note")):
-            self.tv_trk.heading(c, text=txt); self.tv_trk.column(c, width=w, stretch=c == "note", anchor="w")
+        self.tv_trk.heading("#0", text="No."); self.tv_trk.column("#0", stretch=False)
+        for c, txt in zip(cols, ("Name", "Type", "Identity", "Bearing (°)", "Range (NM)", "Speed (kn)", "Course (°)", "CPA (NM)", "TCPA (min)", "State", "Note")):
+            self.tv_trk.heading(c, text=txt); self.tv_trk.column(c, anchor="w")
         self.tv_trk.tag_configure("alarm", foreground="#b36b00"); self.tv_trk.tag_configure("danger", foreground="#c62828")
-        self.tv_trk.pack(side="left", fill="x", expand=True)
-        tb = ttk.Frame(self.trk_frame); tb.pack(side="left", fill="y", padx=4)
-        for i, (txt, cmd) in enumerate((("Label…", self.trk_rename), ("✕ Close", lambda: self.view_set("table", False)),
-                                        ("Reposition", self.trk_reclick), ("Confirm", self.trk_confirm),
-                                        ("Hand over…", self.ho_offer_sel), ("Delete", self.trk_drop))):
-            ttk.Button(tb, text=txt, width=11, command=cmd).grid(row=i // 2, column=i % 2, padx=1, pady=1)
-        self.trk_hint = ttk.Label(right, text="", foreground="#b36b00")
-        self.lbl_ho = ttk.Label(right, text="", foreground="#a85d00", wraplength=900, justify="left")
+        tb = self.trk_buttons = ttk.Frame(self.trk_frame)
+        for txt, cmd in (("Label…", self.trk_rename), ("✕ Close", lambda: self.view_set("table", False)), ("Reposition", self.trk_reclick),
+                         ("Confirm", self.trk_confirm), ("Hand over…", self.ho_offer_sel), ("Delete", self.trk_drop)):
+            ttk.Button(tb, text=txt, width=11, command=cmd)
+        self.trk_hint = ttk.Label(self, text="", foreground="#b36b00", justify="left")
+        self.lbl_ho = ttk.Label(self, text="", foreground="#a85d00", justify="left")
         self._ho_st = None
         self.trk_mode = None                      # None | "add" | "area" | track id to re-click
         self.area_pts = []                        # ignore area being drawn: NM east / north
@@ -472,14 +474,14 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         self.trk_mode = None
         self.area_pts = []
         self.marks_cancel()
-        self.trk_hint.pack_forget(); self.canvas.config(cursor="fleur")
+        self.show_extra("hint", False); self.canvas.config(cursor="fleur")
 
     def toggle_panel(self):
         self.show_panel(not self.panel_open)
 
     def preview_text(self, text=None):
         if text is not None:
-            self.canvas.itemconfigure(self.cv_txt, text=text)
+            self.canvas.itemconfigure(self.cv_txt, text=text, width=max(160, self.canvas.winfo_width() - 16))
             if text:
                 self.canvas.itemconfigure(self.cv_img, image="")
         self.canvas.coords(self.cv_txt, self.canvas.winfo_width() // 2, self.canvas.winfo_height() // 2)
@@ -519,7 +521,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
                     self.area_pts.append(rtrk.px_to_en(pt[0], pt[1], geom, own))
                 return
             mode, self.trk_mode = self.trk_mode, None
-            self.trk_hint.pack_forget(); self.canvas.config(cursor="fleur")
+            self.show_extra("hint", False); self.canvas.config(cursor="fleur")
             if not pt:
                 self.set_status("That point is outside the picture")
             if pt:
@@ -616,7 +618,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             messagebox.showinfo(APP, f"At most {rtrk.MAX_AREAS} areas to ignore."); return
         self.trk_mode, self.area_pts = "area", []
         self.trk_hint.config(text="Click the corners of the area, then right-click to finish (Esc: cancel)", font=("Segoe UI", 10, "bold"))
-        self.trk_hint.pack(side="top", fill="x", before=self.canvas)
+        self.show_extra("hint", True)
         self.canvas.config(cursor="crosshair")
 
     def area_finish(self):
@@ -746,7 +748,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             self.trk_mode = tid
             self.trk_hint.config(text=f"Click where {tid} is now (Esc cancels)")
             if not self.full:
-                self.trk_hint.pack(side="top", fill="x", before=self.canvas)
+                self.show_extra("hint", True)
             self.canvas.config(cursor="crosshair")
 
     def trk_confirm(self):
@@ -766,7 +768,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         """Track list, alarm bar and alarm sound."""
         trk = self.tracker
         if not trk:
-            self.alarm_bar.pack_forget(); self.trk_frame.pack_forget(); self.btn_table.config(text="Tracks"); return
+            self.show_extra("alarm", False); self.show_extra("table", False); self.show_extra("ho", False); self.btn_table.config(text="Tracks"); return
         if getattr(self, "_trk_ver", None) != trk.version or time.time() - getattr(self, "_trk_t", 0) > 2:
             self._trk_ver, self._trk_t = trk.version, time.time()
             tracks, groups = self.g.track_list(trail=False), self.g.marks(trail=False)["groups"]
@@ -787,29 +789,19 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
                 self.tv_trk.selection_set(sel[0])
             hot = self.ho_text(self._ho_st)
             self.lbl_ho.config(text=hot)
-            if hot and not self.full and not self.lbl_ho.winfo_ismapped():
-                self.lbl_ho.pack(side="bottom", fill="x", before=self.canvas)
-            elif (not hot or self.full) and self.lbl_ho.winfo_ismapped():
-                self.lbl_ho.pack_forget()
-            table = bool(tracks or groups) and self.view_on["table"]
-            if table and not self.full and not self.trk_frame.winfo_ismapped():
-                self.trk_frame.pack(side="bottom", fill="x", pady=(2, 0), before=self.canvas)
-            elif not table:
-                self.trk_frame.pack_forget()
+            self.show_extra("ho", hot)
+            self.show_extra("table", bool(tracks or groups) and self.view_on["table"])
             if alarms:
                 lines = rtrk.alarm_lines(alarms)
                 self.alarm_txt.config(text="\n".join(lines[:5] + ([f"and {len(lines) - 5} more"] if len(lines) > 5 else [])))
                 ring = any(a["active"] and not a["acked"] for a in alarms)
                 for w in (self.alarm_bar, self.alarm_txt):
                     w.config(bg="#8a1010" if ring else "#7a5a10")
-                if trk.held and not self.btn_check.winfo_ismapped():
-                    self.btn_check.pack(side="right", padx=4, pady=2)
+                if trk.held and not self.btn_check.winfo_manager():
+                    self.btn_check.pack(side="left" if self.side else "right", padx=4, pady=2)
                 elif not trk.held:
                     self.btn_check.pack_forget()
-                if not self.full and not self.alarm_bar.winfo_ismapped():
-                    self.alarm_bar.pack(side="top", fill="x", before=self.canvas)
-            else:
-                self.alarm_bar.pack_forget()
+            self.show_extra("alarm", alarms)
             self._ring = self.alert_snd and any(a["active"] and not a["acked"] for a in alarms)
         if getattr(self, "_ring", False) and time.time() - getattr(self, "_beep_t", 0) > 2.5:
             self._beep_t = time.time()
@@ -839,7 +831,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
     # --- Capture tab
     def build_capture(self, nb, cfg):
         t = self.settings_tab(nb, "Capture")
-        r = 0
+        r = self.build_sources(t, 0)
         ttk.Label(t, text="Capture device").grid(row=r, column=0, sticky="w")
         self.cb_dev = ttk.Combobox(t, width=8, textvariable=self.var("device", cfg),
                                    values=[str(i) for i in range(10)])
@@ -880,7 +872,11 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
         self.lbl_boxes.grid(row=r, column=0, columnspan=3, sticky="w"); r += 1
         self.show_boxes()
         self.note(t, r, "All values in pixels (W: width, H: height, CX and CY: centre, R: radius). Radar circle sends only the round picture "
-                        "and needs the least data. The areas can also be drawn on the web Settings page.")
+                        "and needs the least data. The areas can also be drawn on the web Settings page."); r += 1
+        ttk.Separator(t).grid(row=r, column=0, columnspan=3, sticky="ew", pady=6); r += 1
+        self.check(t, r, "Warn when the radar picture stops changing", "frozen_on", cfg); r += 1
+        self.row_entry(t, r, "After (seconds, 10 to 3600)", "frozen_s", cfg, 6)
+        ttk.Button(t, text="Apply", command=lambda: self.apply_live(("frozen_on", "frozen_s"), "Picture warning")).grid(row=r, column=2, sticky="w")
 
     # --- Stream tab
     def build_stream(self, nb, cfg):
@@ -1123,7 +1119,7 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
     # --- Archive / system tab
     def build_system(self, nb, cfg):
         t = self.settings_tab(nb, "System")
-        r = 0
+        r = self.build_transfer(t, 0)
         self.check(t, r, "Start streaming automatically when RadarLink opens", "autostart", cfg); r += 1
         if sys.platform.startswith("win"):
             ttk.Button(t, text="Run RadarLink when Windows starts", command=self.add_startup
@@ -2073,6 +2069,8 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
             if k in self.v:
                 self.v[k].set(v)
         self.lists["boxes"] = list(a.boxes)
+        self.lists["sources"], self.source_id = [dict(x) for x in a.sources], a.source
+        self.show_sources()
         self.show_boxes()
         self.lists["ignore_areas"] = list(a.ignore_areas)
         self.lists["label_fields"] = list(a.label_fields)
@@ -2133,15 +2131,19 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
                 self.show_keys()
         if g:
             ok = g.connected and g.last_frame_time and time.time() - g.last_frame_time < 5
-            self.lbl_state.config(text="  LIVE  " if ok else "  NO SIGNAL  ",
-                                  bg="#1a7f37" if ok else "#c62828")
+            still = g.frozen() if ok else 0
+            self.lbl_state.config(text="  NOT CHANGING  " if still else "  LIVE  " if ok else "  NO SIGNAL  ",
+                                  bg="#b36b00" if still else "#1a7f37" if ok else "#c62828")
+            self.tell_still(still)
             w, h = g.resolution
             ow, oh = g.out_size
             age = time.time() - g.last_frame_time if g.last_frame_time else 0
             kb = len(g.jpeg) / 1024 if g.jpeg else 0
             mbps = kb * 8 * g.fps / 1024
             self.lbl_stats.config(text=f"{g.fps:.1f} fps  ·  Delay {age:.1f} s  ·  Viewers: {self.stats['clients'] + rs.live_viewers(self.stats.get('live_seen', {}))}"
-                                  if self.mode == "basic" else
+                                  if self.mode == "basic" or self.side and self.winfo_height() < 660 else
+                                       f"{g.fps:.1f} fps  ·  Delay {age:.1f} s  ·  Viewers: {self.stats['clients']}\nInput {w}x{h}, sent {ow}x{oh}\n"
+                                       f"{kb:.0f} KB, {mbps:.2f} Mbit/s per viewer" if self.side else
                                        f"Input {w}x{h} → sent {ow}x{oh} | {g.fps:.1f} fps | frame {kb:.0f} KB "
                                        f"(≈{mbps:.2f} Mbit/s per viewer) | viewers {self.stats['clients']} "
                                        f"| age {age:.1f}s")
@@ -2161,13 +2163,16 @@ class App(rbasic.BasicScreen, rmarksui.MarksUI, raiui.AIUI, rsecui.SecUI, rhoui.
                 self.fs_compose(ok)
             if g.frame is None:                               # started, but no picture yet
                 n = self.device_name()
-                self.preview_text((n if "not found" in n else f"Waiting for a picture from {n}") + "\n\n"
-                                  "Check the cable, or choose another capture device")
+                self.preview_text((n if "not found" in n else f"Waiting for a picture from {n}") + "\n\n" +
+                                  (g.problem or "Check the cable, or choose another " + ("radar picture" if self.lists["sources"] else "capture device")))
         else:
             if self.full:
                 self.fs_compose(False)
             self.lbl_state.config(text="  STOPPED  ", bg="#777")
             self.lbl_stats.config(text="")
+        self.lbl_site.config(text=self.v["site_name"].get() or APP)
+        self.lbl_time.config(text=rs.local_time(time.time(), g.a) if g else time.strftime("%Y-%m-%d %H:%M:%S"))
+        self.fit_layout()
         self.tick_basic(ok)
         self.after(200, self.tick)
 

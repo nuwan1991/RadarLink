@@ -42,28 +42,18 @@ def cut(text, n):
 class BasicScreen:
     # ================================================================= basic bar
     def build_basic(self):
-        """The bar of the basic screen (the admin toolbar takes its place after the administrator sign-in)."""
-        ttk.Style(self).configure("Big.TButton", font=("Segoe UI", 11), padding=(9, 8), width=0)
-        bar = self.basic_bar = ttk.Frame(self, padding=6)
-        big = lambda text, cmd: ttk.Button(bar, text=text, command=cmd, style="Big.TButton")
-        self.bb_dev = big("Capture device ▾", self.device_menu); self.bb_dev.pack(side="left")
-        self.bb_run = big("▶ Start", self.toggle_run); self.bb_run.pack(side="left", padx=(5, 0))
-        self.bb_add = big("+ Track", self.trk_add_mode); self.bb_add.pack(side="left", padx=(5, 0))
-        self.bb_mark = big("Mark ▾", self.mark_menu); self.bb_mark.pack(side="left", padx=(5, 0))
-        big("Snapshot ▾", self.snapshot_menu).pack(side="left", padx=(5, 0))
-        big("⛶ Full screen", lambda: self.toggle_full(True)).pack(side="left", padx=(5, 0))
-        self.bb_op = tk.Button(bar, font=("Segoe UI", 11), padx=9, pady=6, relief="groove", command=self.operator_dialog)
-        self.bb_op.pack(side="left", padx=(5, 0))
-        self.bb_state = tk.Label(bar, text=" STOPPED ", bg="#777", fg="white", font=("Segoe UI", 11, "bold"), pady=6)
-        self.bb_state.pack(side="right")
-        big("Administrator sign-in", self.admin_login).pack(side="right", padx=(0, 6))
-        big("About", self.about_dialog).pack(side="right", padx=(0, 5))
+        """The buttons of the basic screen (radarlink_layout puts them in their place)."""
+        W = self.w
+        mk = lambda text, cmd: ttk.Button(self, text=text, command=cmd)
+        self.bb_dev = W["dev"] = mk("Capture device ▾", self.device_menu)
+        self.bb_run = W["run"] = mk("▶ Start", self.toggle_run)
+        self.bb_add = W["add"] = mk("+ Track", self.trk_add_mode)
+        self.bb_mark = W["mark"]
+        self.bb_op = W["op"] = tk.Button(self, font=("Segoe UI", 10), padx=6, pady=4, relief="groove", wraplength=160, command=self.operator_dialog)
+        W["login"] = mk("Administrator sign-in", self.admin_login)
+        W["about"] = mk("About", self.about_dialog)
+        self.ab_out = W["out"] = mk("Sign out", self.logout_pressed)
         self.op_bg = self.bb_op.cget("bg")
-
-        # the admin toolbar gets the operator and a way back
-        self.ab_op = tk.Button(self.top_bar, relief="groove", padx=6, pady=1, command=self.operator_dialog)
-        self.ab_op.pack(side="left", padx=(4, 0))
-        self.ab_out = ttk.Button(self.top_bar, text="Sign out", command=self.logout_pressed)
 
         self.auth = racc.Authenticator(lambda: self.lists["users"],
                                        lambda ev, user, addr, how: self.seclog.add("admin " + ev + " at the radar PC", user, "radar PC"))
@@ -75,6 +65,7 @@ class BasicScreen:
         self.closed_alarms = set()
         self.full = False
         self.build_fs_line()
+        self.init_layout()
         self.refresh_names()
 
     def used(self, _=None):
@@ -101,15 +92,6 @@ class BasicScreen:
         self.show_address()
         if not basic:
             self.tell_address()
-
-    def show_bars(self):
-        """The bar that belongs to the mode, above the picture."""
-        (self.top_bar if self.mode == "basic" else self.basic_bar).pack_forget()
-        (self.basic_bar if self.mode == "basic" else self.top_bar).pack(side="top", fill="x", before=self.body)
-        if self.mode == "admin":
-            self.ab_out.pack(side="left", padx=4)
-        else:
-            self.ab_out.pack_forget()
 
     def show_mode_note(self):
         if not self.v["basic_on"].get():
@@ -233,10 +215,14 @@ class BasicScreen:
             return 0
 
     def device_name(self, i=None):
+        if i is None and self.source():
+            return self.source()["name"]
         i = self.device_no() if i is None else i
         return self.dev_names[i] if 0 <= i < len(self.dev_names) else f"Device {i} not found" if self.dev_names else f"Device {i}"
 
     def device_menu(self):
+        if self.lists["sources"]:                         # prepared by the administrator: only the names
+            self.source_menu(); return
         names = rdev.list_names()
         self.dev_names = names
         m = tk.Menu(self, tearoff=0, font=("Segoe UI", 12))
@@ -285,7 +271,7 @@ class BasicScreen:
         self.canvas.config(cursor="crosshair")
         self.trk_hint.config(text="Touch the target on the picture to start a track (Esc: cancel)", font=("Segoe UI", 12, "bold"))
         if not self.full:
-            self.trk_hint.pack(side="top", fill="x", before=self.canvas)
+            self.show_extra("hint", True)
 
     # ================================================================= alert message
     def open_alarms(self, alarms):
@@ -305,10 +291,10 @@ class BasicScreen:
     def show_operator(self):
         op = self.operators.duty
         text = (cut(rops.short(op), 24) + " ▾") if op else "⚠ No operator ▾"
-        for b in (self.bb_op, self.ab_op):
-            if b.cget("text") != text:
-                b.config(text=text, bg=self.op_bg if op else AMBER_BG, fg="black" if op else "white",
-                         activebackground=self.op_bg if op else "#d08418")
+        b = self.bb_op
+        if b.cget("text") != text:
+            b.config(text=text, bg=self.op_bg if op else AMBER_BG, fg="black" if op else "white",
+                     activebackground=self.op_bg if op else "#d08418")
 
     def operator_dialog(self):
         d = tk.Toplevel(self); d.title("Operator on duty"); d.transient(self); d.resizable(False, False)
@@ -501,23 +487,16 @@ class BasicScreen:
         self.full = on
         self.attributes("-fullscreen", on)
         if on:
-            for w in (self.top_bar, self.basic_bar, self.status_bar, self.zoom_bar, self.trk_frame, self.alarm_bar,
-                      self.trk_hint):
-                w.pack_forget()
+            self.show_bars()
             self.show_panel(False, keep=True)
-            self.right.config(padding=0)
             self.canvas.focus_set()
             self.fs_wake()
         else:
             self.fs_line.place_forget(); self.fs_x.place_forget()
             self.canvas.delete("fs")
-            self.right.config(padding=(4, 2))
-            self.status_bar.pack(fill="x", side="bottom", before=self.body)
-            self.zoom_bar.pack(fill="x", side="bottom", pady=(2, 0), before=self.canvas)
+            self.show_extra("hint", bool(self.trk_mode))
             self.show_bars()
             self.show_panel(self.panel_open and self.mode == "admin", keep=True)
-            if self.trk_mode:
-                self.trk_hint.pack(side="top", fill="x", before=self.canvas)
             self._trk_ver = -1                             # track list and alarms are shown again at once
         self.zoom_fit()
 
@@ -528,10 +507,11 @@ class BasicScreen:
         op = self.operators.duty
         tracks = g.marks(trail=False)["groups"] + g.track_list(trail=False) if g and g.tracker else []
         alarms = self.open_alarms(g.tracker.snapshot()[1]) if g and g.tracker and self.alert_msg else []
-        state = ("LIVE", "#6ee08f") if ok else ("NO SIGNAL", "#ff7b7b") if g else ("STOPPED", "#ffc04d")
+        state = ("⚠ RADAR PICTURE IS NOT CHANGING", "#ffc04d") if ok and g.frozen() else ("LIVE", "#6ee08f") if ok else ("NO SIGNAL", "#ff7b7b") if g else ("STOPPED", "#ffc04d")
         quiet = [] if self.alert_msg else [("Alerts off", "#ffc04d")]
-        if not self.view_on["info"] and (quiet or not ok):
-            out.append(("ne", ([] if ok else [state]) + quiet))
+        warn = [] if state[0] == "LIVE" else [state]
+        if not self.view_on["info"] and (quiet or warn):
+            out.append(("ne", warn + quiet))
         if self.view_on["info"]:
             out.append(("nw", [(self.v["site_name"].get() or APP, "#dff5e6"),
                                (f"Operator: {rops.short(op)}", "#dff5e6") if op else ("⚠ No operator selected", "#ffc04d")]))
@@ -619,8 +599,7 @@ class BasicScreen:
         run = "■ Stop" if self.g else "▶ Start"
         if self.bb_run.cget("text") != run:
             self.bb_run.config(text=run)
-        self.bb_state.config(text=f" {self.lbl_state.cget('text').strip()} ", bg=self.lbl_state.cget("bg"))
-        name = cut(self.device_name(), 22) + " ▾"
+        name = cut(self.device_name(), 20) + " ▾"
         if self.bb_dev.cget("text") != name:
             self.bb_dev.config(text=name)
         if time.time() - self._names_t > 10:

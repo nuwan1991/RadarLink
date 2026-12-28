@@ -542,6 +542,26 @@ class Tracker(rmk.Marks, threading.Thread):
             self._release_if_done()
             self._log(who, "group dropped" if "kind" in t else "track dropped", t)
 
+    def other_radar(self, was, now, who=""):
+        """Another picture source: its echoes are others, so the tracks and groups end. Places and guard zones keep
+        their place on the chart. was, now: (lat, lon) of the two radars."""
+        with self.lock:
+            n = len(self.tracks) + len(self.groups)
+            for t in list(self.groups.values()) + list(self.tracks.values()):
+                self._record(who, "ended: picture source changed", t)
+            self.tracks.clear(); self.groups.clear()
+            self.alarms, self.held, self.pending, self.fixed = [], 0.0, None, None
+            self.scene = Scene()
+            if any(was) and any(now) and tuple(was) != tuple(now):
+                dn = (was[0] - now[0]) * 60
+                de = (was[1] - now[1]) * 60 * math.cos(math.radians((was[0] + now[0]) / 2))
+                for p in self.places.values():
+                    p["e"], p["n"] = p["e"] + de, p["n"] + dn
+                for z in self.zones.values():
+                    z["pts"] = [[e + de, m + dn] for e, m in z["pts"]]
+            self._note(who, f"picture source changed, {n} tracks ended")
+            self._changed()
+
     def silence(self, who=""):
         with self.lock:
             for al in self.alarms:
@@ -742,9 +762,9 @@ class Tracker(rmk.Marks, threading.Thread):
             fid, _, _ = self.g.wait_frame(last_id, timeout=2.0)
             if self.stop_event.is_set():
                 break
-            if fid == last_id or self.g.clean_frame is None:
+            same, last_id = fid == last_id, fid
+            if same or self.g.clean_frame is None:            # (last_id is set also without a picture: wait for the next one)
                 continue
-            last_id = fid
             try:
                 self.update(self._frame())
             except (cv2.error, ValueError, KeyError, ArithmeticError, IndexError) as e:

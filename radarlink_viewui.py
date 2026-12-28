@@ -49,13 +49,11 @@ class ViewUI:
         self._addr_new, self._addr_t, self._addr_busy = None, time.time(), False
         self.addr_note = ""                                   # for the admin, after a change of the address
 
-    def view_bar(self, parent):
-        """Buttons below the picture: tracks table, alerts, Show / Hide."""
-        self.btn_table = ttk.Button(parent, text="Tracks", command=lambda: self.view_set("table", not self.view_on["table"]))
-        self.btn_table.pack(side="left", padx=(6, 0))
-        self.btn_alert = tk.Button(parent, text="Alerts off", relief="groove", padx=8, pady=1, command=self.alerts_toggle)
-        self.btn_alert.pack(side="left", padx=4)
-        ttk.Button(parent, text="Show / Hide ▾", command=self.view_menu).pack(side="left")
+    def view_buttons(self):
+        """Tracks table, alerts, Show / Hide."""
+        self.btn_table = self.w["table"] = ttk.Button(self, text="Tracks", command=lambda: self.view_set("table", not self.view_on["table"]))
+        self.btn_alert = self.w["alert"] = tk.Button(self, text="Alerts off", relief="groove", font=("Segoe UI", 10), padx=6, pady=2, command=self.alerts_toggle)
+        self.w["view"] = ttk.Button(self, text="Show / Hide ▾", command=self.view_menu)
         self.alert_bg = self.btn_alert.cget("bg")
 
     def view_set(self, key, on):
@@ -146,12 +144,13 @@ class ViewUI:
 
     # ================================================================= web address
     def build_address(self, parent):
-        """Left side of the status line."""
-        f = self.addr_bar = ttk.Frame(parent); f.pack(side="left", padx=(0, 12))
+        """The web address: in full in the status line, or only the button in a side panel."""
+        f = self.addr_bar = ttk.Frame(parent)
         self.lbl_addr = ttk.Label(f, text="", font=("Segoe UI", 10))
         self.btn_addr_copy = ttk.Button(f, text="Copy", width=6, command=lambda: self.copy_address())
         self.btn_addr = ttk.Button(f, text="Web address…", command=self.address_dialog)
-        self.btn_addr.pack(side="left")
+        self.btn_addr.pack(side="left", fill="x", expand=True)
+        return f
 
     def urls(self):
         """Links for viewers, the best first."""
@@ -166,7 +165,8 @@ class ViewUI:
         if not hasattr(self, "lbl_addr") or "https_on" not in self.v:
             return
         self.lbl_addr.config(text="Web address:  " + self.urls()[0] + ("" if self.g else "  (not streaming)"))
-        basic = getattr(self, "mode", "admin") == "basic"
+        basic = getattr(self, "mode", "admin") == "basic" and not getattr(self, "side", False)
+        self.btn_addr.config(style="Side.TButton" if getattr(self, "side", False) else "TButton")
         if basic and not self.lbl_addr.winfo_manager():
             self.lbl_addr.pack(side="left", before=self.btn_addr)
             self.btn_addr_copy.pack(side="left", padx=6, before=self.btn_addr)

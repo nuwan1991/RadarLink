@@ -12,17 +12,20 @@ Needs:  python -m pip install pyinstaller   and the release signing key, which i
 repository (default %USERPROFILE%\\.radarlink\\release_signing.key). Keep a backup of that key: without
 it, installed sites cannot accept further updates and need a fresh install from a new key.
 
-Also needed, and never committed (the repository is public): Credit_details\\contact.json (the designer's contact
-details) and Credit_details\\photo.png (the photo, square). They are put into the programs.
+The programs hold no photo, contact or site details, so anyone may download them. With Credit_details\\contact.json and
+Credit_details\\photo.png (square; never committed) the build also makes
+
+    RadarLink contact details.txt  PRIVATE: import it at a site (System tab, Import settings) to show them there
 
 numpy must be older than 2.4: later versions do not start on processors without SSE4.2 (for example Pentium E5400).
 
     python build_release.py [--key PATH] [--skip-app]
 """
-import argparse, os, shutil, struct, subprocess, sys, zipfile
+import argparse, os, shutil, subprocess, sys, zipfile
 
 import radarlink_about as about
 import radarlink_release as rel
+import radarlink_transfer as rtransfer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "release")
@@ -30,19 +33,34 @@ WORK = os.path.join(HERE, "build")
 APP_DIR = os.path.join(OUT, "app", "RadarLink")
 
 
-def credit_files():
-    """The private photo and contact details that go into the programs."""
+CREDIT_TXT = "RadarLink contact details.txt"
+
+
+def credit_file():
+    """The private photo and contact details as a file to import at a site; not part of any program."""
     folder = os.path.join(HERE, "Credit_details")
-    photo, contact = os.path.join(folder, "photo.png"), os.path.join(folder, "contact.json")
-    if not os.path.isfile(photo) or not about.read_contact(folder):
-        raise SystemExit("Credit_details\\photo.png or Credit_details\\contact.json is missing or damaged: "
-                         "the programs would show example details. See the top of build_release.py.")
-    with open(photo, "rb") as f:
-        head = f.read(24)
-    w, h = struct.unpack(">II", head[16:24]) if head[:8] == b"\x89PNG\r\n\x1a\n" else (0, 1)
-    if w != h or not 128 <= w <= 1024:
-        raise SystemExit("Credit_details\\photo.png must be a square PNG of 128 to 1024 pixels")
-    return photo, contact
+    if not about.read_contact(folder):
+        print("[!] No Credit_details: the file with the contact details is not made")
+        return
+    if not about.read_photo(folder):
+        raise SystemExit("Credit_details\\photo.png must be a square PNG of 64 to 1024 pixels")
+    with open(os.path.join(OUT, CREDIT_TXT), "w", encoding="utf-8") as f:
+        f.write(rtransfer.credit_text(folder))
+    print(f"[+] {os.path.join(OUT, CREDIT_TXT)}  (private: do not publish)")
+
+
+def check_private():
+    """No program folder may hold the contact details or the photo."""
+    folder = os.path.join(HERE, "Credit_details")
+    words = [v.encode(enc) for _, v in about.read_contact(folder) or [] for enc in ("utf-8", "utf-16-le")]
+    photo = about.read_photo(folder)
+    words += [photo[100:200]] if photo else []
+    for root, _, names in os.walk(APP_DIR):
+        for n in names:
+            with open(os.path.join(root, n), "rb") as f:
+                data = f.read()
+            if n in ("contact.json", "photo.png") or any(w in data for w in words):
+                raise SystemExit(f"private details in the program: {n}")
 
 
 def check_numpy():
@@ -76,14 +94,13 @@ def main():
     v = about.VERSION
     rel.load_private_key(a.key)                       # fail early if the key is missing or wrong
     check_numpy()
-    credit = credit_files()
     os.makedirs(OUT, exist_ok=True)
+    credit_file()
 
     site_ico, relay_ico = make_icon("icon"), make_icon("icon_relay")
     common = ["--windowed", "--hidden-import", "serial.tools.list_ports", "--exclude-module", "pyvirtualcam",
               "--icon", site_ico, "--icon", relay_ico,           # 0 = RadarLink, 1 = RadarLink Relay
-              "--add-data", f"{os.path.join(HERE, 'assets')}{os.pathsep}assets",
-              *[x for f in credit for x in ("--add-data", f"{f}{os.pathsep}credit")]]
+              "--add-data", f"{os.path.join(HERE, 'assets')}{os.pathsep}assets"]
     if not a.skip_app:
         shutil.rmtree(os.path.join(OUT, "app"), ignore_errors=True)
         pyinstaller("--onedir", "--name", "RadarLink", *common,
@@ -92,6 +109,7 @@ def main():
     for n in os.listdir(APP_DIR):                     # only program files go in the signed list
         if n not in ("RadarLink.exe", "_internal", "LICENSE.txt", rel.MANIFEST, rel.SIGNATURE):
             raise SystemExit(f"unexpected file in the program folder: {n}")
+    check_private()
     man = rel.sign_folder(APP_DIR, v, a.key)
     print(f"[+] Signed {len(man['files'])} files, version {v}")
     res = rel.check_install(APP_DIR)

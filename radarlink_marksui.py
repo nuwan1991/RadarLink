@@ -71,7 +71,7 @@ class MarksUI:
         self.trk_mode = mode
         self.trk_hint.config(text=HINTS[mode], font=("Segoe UI", 11, "bold"))
         if not self.full:
-            self.trk_hint.pack(side="top", fill="x", before=self.canvas)
+            self.show_extra("hint", True)
         self.canvas.config(cursor="crosshair")
         self.canvas.focus_set()
         if mode != "place":

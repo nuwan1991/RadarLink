@@ -156,13 +156,14 @@ def health(a, g, hub, stats, rec):
     except OSError:
         pass
     signal = bool(g.connected and t and now - t < 5)
+    frozen = g.frozen()                                      # the picture comes in but no longer changes
     ser = hub.status() if hub else {"enabled": False}
     trk = g.tracker
     alarms = trk.snapshot()[1] if trk else []
     return {"time_utc": utc_iso(now), "uptime_s": round(now - stats.get("started", now)),
             "operator": rops.duty_of(a),
-            "ok": signal and (not ser.get("enabled") or ser.get("connected", False)),
-            "signal": {"ok": signal, "fps": round(g.fps, 2), "frame_age_s": round(now - t, 2) if t else None,
+            "ok": signal and not frozen and (not ser.get("enabled") or ser.get("connected", False)),
+            "signal": {"ok": signal, "changing": signal and not frozen, "unchanged_s": frozen, "fps": round(g.fps, 2), "frame_age_s": round(now - t, 2) if t else None,
                        "frame_utc": utc_iso(t) if t else None, "width": g.out_size[0], "height": g.out_size[1],
                        "device": a.device},
             "serial": {"enabled": bool(ser.get("enabled")), "connected": bool(ser.get("connected")),

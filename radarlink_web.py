@@ -5,6 +5,7 @@
 import html
 
 import radarlink_about as about
+import radarlink_weblayout as wlay
 import radarlink_webmarks as wmk
 
 E = html.escape
@@ -151,9 +152,9 @@ th{color:#7c7;font-weight:normal}td:nth-child(2),th:nth-child(2){text-align:left
 #tt{display:none;max-width:1000px;margin:4px auto;text-align:left;font-size:13px;padding:0 6px}body.tb #tt.on{display:block}
 .th{display:flex;align-items:center;gap:8px;margin:4px 0}.th .x{margin-left:auto}#tp button{font-size:14px;min-height:32px;background:#122;color:#fff;border:1px solid #2b3d36;border-radius:5px;padding:3px 9px;cursor:pointer}
 #tt .alarm td{color:#fc3}#tt .danger td{color:#f66}
-.k{pointer-events:auto;cursor:pointer}""" + wmk.CSS
+.k{pointer-events:auto;cursor:pointer}""" + wmk.CSS + wlay.CSS
 
-_STATUS = """<div id="s"><button id="st" title="Show all messages"></button><span id="clock"></span><span class="sp"></span>
+_STATUS = """<div id="s"><button id="st" title="Show all messages"></button><span id="clock"></span><span id="rgi"></span><span class="sp"></span>
 <button id="bal" title="Alert messages and sound on this screen">Alerts off</button><button id="btt">Tracks</button>
 <button id="bsh">Show / Hide</button><label><span class="lq">Picture quality </span><select id="lk" aria-label="Picture quality" title="For this browser. Lower settings use less data. Data only shows tracks and labels without the picture.">
 <option value="auto">Automatic</option><option value="high">High</option><option value="medium">Medium</option>
@@ -167,9 +168,9 @@ VIEWER_BODY = f"""
 <button id="mark" title="Groups, places, guard zones and labels">Mark</button>
 <button id="rng" title="Range of the radar now" style="display:none">Range</button>
 <span id="zl">100%</span><button id="zo" title="Zoom out">&minus;</button>
-<button id="zi" title="Zoom in">+</button><button id="zf" title="Whole picture">Fit</button></div></div>
+<button id="zi" title="Zoom in">+</button><button id="zf" title="Whole picture">Fit</button><button id="zff" title="Only the radar picture">Full screen</button></div></div>
 <div id="bx"></div><div id="nfn">{E(about.NOT_FOR_NAVIGATION)}</div><div id="info"></div></div>{wmk.VIEW_HTML[1]}
-<div id="below"></div>
+<div id="below"></div>{wlay.HTML}
 <div id="tt"><div class="th"><b>Tracks</b> <span id="snd"></span><button class="x">&#10005; Close</button></div><table><thead><tr><th>No.</th><th>Name</th><th>Type</th><th>Identity</th><th>Bearing (°)</th>
 <th>Range (NM)</th><th>Speed (kn)</th><th>Course (°)</th><th>CPA (NM)</th><th>TCPA (min)</th><th>State</th><th>Note</th></tr></thead><tbody id="ttb"></tbody></table></div>
 <div id="tp"><div class="th"><b>Radar targets</b><button class="x">&#10005; Close</button></div><div id="own"></div><table><thead><tr><th>No.</th><th>Name</th><th>Bearing (°)</th><th>Range (NM)</th>
@@ -198,7 +199,7 @@ $('bsh').onclick=()=>RL.pop('Show / Hide',d=>{const box=(t,v,f)=>{const l=docume
   i.onchange=()=>f(i.checked);l.append(i,t);d.append(l);return i;};
  for(const k in SHOW)box(SHOW[k][0],on(k),v=>setShow(k,v));d.append(document.createElement('hr'));
  const m=box('Alert messages',alerts()!=='off',v=>{setAlerts(v?'message':'off');s.checked=false;}),s=box('Alert sound',alerts()==='full',v=>{setAlerts(v?'full':'message');m.checked=true;});},
- [[LS.rl_was?'Restore the display':'Clean picture',()=>{if(LS.rl_was){const w=JSON.parse(LS.rl_was);delete LS.rl_was;for(const k in w)LS['rl_'+k]=w[k];}
+ [...(O&&!O.operator?[['Label details',()=>labelsForm()]]:[]),[LS.rl_was?'Restore the display':'Clean picture',()=>{if(LS.rl_was){const w=JSON.parse(LS.rl_was);delete LS.rl_was;for(const k in w)LS['rl_'+k]=w[k];}
   else{const w={};for(const k in SHOW){w[k]=on(k)?'1':'0';LS['rl_'+k]='0';}LS.rl_was=JSON.stringify(w);setAlerts('off');}shown();}],['Close',null,true]]);
 const P={};function prefs(){P.oc=LS.rl_oc||'#000000';P.ov=LS.rl_ov!=='0';P.bx=LS.rl_bx!=='0';P.bp=LS.rl_bp||'side';
  $('bx').style.display=P.bx?'':'none';}
@@ -241,7 +242,7 @@ const opn=o=>o.rank+' '+o.name+' (No. '+o.number+')';
 // ---- message area: one message at a time, the next after 4 s. Signal loss stays until it is over. Press: all messages
 const MS={};let mi=0,mt=0,mh=false;
 function say(k,t,c){if(t)MS[k]=[t,c||''];else delete MS[k];}
-function msgs(){if(MS.lost)return [MS.lost];const m=['sig','net','duty','link'].filter(k=>MS[k]).map(k=>MS[k]);for(const t of RL.sec)m.push(['\u26a0 '+t,'warn']);return m;}
+function msgs(){if(MS.lost)return [MS.lost];if(MS.still)return [MS.still];const m=['sig','net','duty','link'].filter(k=>MS[k]).map(k=>MS[k]);for(const t of RL.sec)m.push(['\u26a0 '+t,'warn']);return m;}
 function msgShow(next){const m=msgs(),e=$('st');if(!m.length)return;if(next)mi++;mi%=m.length;const[t,c]=m[mi];
  if(e.textContent!==t)e.textContent=t;e.className=c;if(next&&m.length>1){void e.offsetWidth;e.classList.add('in');}}
 setInterval(()=>{if(!mh&&++mt>=4){mt=0;msgShow(true);}},1000);
@@ -259,10 +260,9 @@ async function overlay(){try{const r=await fetch(location.origin+'/api/overlay')
  document.body.classList.toggle('tg',O.serial.enabled);if(O.serial.enabled)table();}catch(e){}}
 overlay();setInterval(overlay,1000);
 setInterval(async()=>{try{const r=await fetch(location.origin+'/status');const j=await r.json();$('clock').textContent=j.local||'';
- say('lost',j.connected?'':'\u26a0 NO SIGNAL','bad');say('sig','Signal OK \u00b7 '+j.fps.toFixed(1)+' fps','ok');
+ say('lost',j.connected?'':'\u26a0 NO SIGNAL','bad');say('still',j.frozen_s?'\u26a0 Radar picture is not changing. Check the connection.':'','bad');say('sig','Signal OK \u00b7 '+j.fps.toFixed(1)+' fps','ok');
  say('net','Delay '+(j.age_s<0?'-':j.age_s.toFixed(1)+' s')+' \u00b7 Viewers: '+j.clients);msgShow();}
  catch(e){say('lost','\u26a0 Connection lost','bad');msgShow();}},1000);
-{const s=$('s'),bar=s.parentNode,q=window.matchMedia('(max-width:1180px)'),f=()=>(q.matches?$('below'):bar).append(s);f();q.addEventListener('change',f);}
 // ---- live picture: only the changed squares are sent (radarlink_live.py)
 const LV=['high','medium','low','data'],LVN={high:'High',medium:'Medium',low:'Low',data:'Data only'};
 const LIVE={g:'',s:-1,l:''},CID=Math.random().toString(36).slice(2,12),cv=$('v'),cx=cv.getContext('2d');
@@ -304,7 +304,7 @@ const BOX={};let bver=0,lastFull=0;
 // "beside": boxes go in the empty space left/right of the picture (not covering it), at up to
 // full capture size; if that space is too narrow (e.g. phone upright) they go on the picture corners.
 function placeBoxes(){const im=$('v'),Dw=im.clientWidth,Dh=im.clientHeight;if(!G||!Dw)return;
- const k=Dw/G.width, side=(document.documentElement.clientWidth-Dw)/2-12, beside=P.bp==='side'&&side>=70;
+ const k=Dw/G.width, cs=getComputedStyle(document.body),side=(document.documentElement.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight)-Dw)/2-12, beside=P.bp==='side'&&side>=70;
  const order=['tl','tr','bl','br'],st={tl:0,tr:0,bl:0,br:0};let ai=0;
  for(const id of Object.keys(BOX).sort()){const b=BOX[id];let c=b.corner;if(c==='auto'){c=order[ai%4];ai++;}
   let bw=b.w*b.zoom*(beside?1:k),bh=b.h*b.zoom*(beside?1:k);
@@ -363,7 +363,7 @@ function picXY(e){const r=$('v').getBoundingClientRect();return [(e.clientX-r.le
 function black(){const r=$('bk');r.replaceChildren();if(!G)return;const k=G.width/($('ov').getBoundingClientRect().width||G.width);
  for(const p of O.black||[]){const x=document.createElementNS('http://www.w3.org/2000/svg','text');x.setAttribute('x',p[0]);x.setAttribute('y',p[1]);x.setAttribute('fill','#aaa');
   x.setAttribute('text-anchor','middle');x.setAttribute('font-size',Math.max(12*k,G.width/70));x.setAttribute('font-family','sans-serif');x.textContent='Area blacked out';r.appendChild(x);}}
-function tracks(){black();$('tadd').style.display=$('rng').style.display=O.operator?'':'none';$('mark').textContent=O.operator?'Mark':'Labels';
+function tracks(){black();$('tadd').style.display=$('rng').style.display=O.operator?'':'none';$('mark').style.display=O.operator?'':'none';$('rgi').textContent=G&&!O.operator?'Range '+G.range_nm+' NM':'';
  if(!G)return;$('rng').textContent='Range '+G.range_nm+' NM';$('rng').classList.toggle('on',!!O.held);
  drawSugg($('ts'),(O.ai||{}).suggestions,G.width,suggest);drawHo($('ts'),O.handover,G.width,hoPick);if(MODE)drawShape();
  alarms();ttable();}
@@ -412,7 +412,7 @@ setInterval(()=>{const fresh=Date.now()-OT<5000;
 
 
 def viewer():
-    return _page("RadarLink - Live", VIEWER_CSS, VIEWER_BODY, VIEWER_JS, page="/", status=_STATUS)
+    return _page("RadarLink - Live", VIEWER_CSS, VIEWER_BODY, VIEWER_JS + wlay.JS, page="/", status=_STATUS)
 
 
 # ------------------------------------------------------------------ settings
@@ -557,7 +557,7 @@ Longitude <input type="number" id="site_lon" step="0.00001" style="width:120px">
 <div class="row"><label></label><button class="p" id="apply_site">Apply site</button></div>
 
 <h2>Capture device</h2>
-<div class="note">Applying opens the device again; the picture stops for a moment.</div>
+<div class="note">Applying opens the device again; the picture stops for a moment. A radar picture taken from a window or display is set up only at the radar PC.</div>
 <div class="row"><label>Device number</label><input type="number" id="device" min="0" max="20"></div>
 <div class="row"><label>Resolution</label><select id="res"><option value="">Custom</option>
 <option>640x480</option><option>800x600</option><option>1024x768</option><option>1280x720</option>
@@ -816,15 +816,16 @@ button,select{font-size:16px;background:#16261f;color:#dfe9e4;border:1px solid #
 #none{display:none;text-align:center;padding:40px;color:#aca}"""
 
 PB_BODY = f"""
-<div id="st"></div>
+<div id="pc"><div id="st"></div>
 <div class="bar"><select id="day" title="Day"></select>
 <button id="first" title="First picture of the day">&#9198;</button><button id="prev" title="Previous (left arrow)">&#9664;</button>
 <button class="p" id="play" title="Play / pause (space)">&#9654; Play</button>
 <button id="next" title="Next (right arrow)">&#9654;</button><button id="last" title="Latest picture">&#9197;</button>
 <select id="spd" title="Playback speed"><option value="1">1 picture per second</option><option value="2" selected>2 pictures per second</option>
 <option value="5">5 pictures per second</option><option value="10">10 pictures per second</option></select>
+<button id="zff" title="Only the radar picture">Full screen</button>
 <span id="tm"></span><span id="op" class="note"></span></div>
-<div class="bar"><input type="range" id="sl" min="0" max="0" value="0"></div>
+<div class="bar"><input type="range" id="sl" min="0" max="0" value="0"></div></div>
 <div id="none">Nothing has been recorded yet. The administrator can turn on recording in Settings
 or at the radar PC (Recording tab).</div>
 <div id="pw"><div id="wrap"><img id="pic" alt="recorded radar picture">
@@ -838,7 +839,7 @@ or at the radar PC (Recording tab).</div>
 <button class="p" id="exp">Export clip</button><button id="save">Save this picture&hellip;</button></div>
 <div id="msg"></div>
 <div class="note" style="text-align:center">Recorded pictures, saved pictures and clips show the time and the RadarLink credit.
-The recording holds the picture area that was sent to viewers.</div></div>"""
+The recording holds the picture area that was sent to viewers.</div></div>{wlay.HTML}"""
 
 PB_JS = wmk.DRAW_JS + r"""
 const $=id=>document.getElementById(id), SVG='http://www.w3.org/2000/svg';
@@ -899,4 +900,4 @@ setInterval(async()=>{if(playing)return;try{await loadDays(true);if(DAYS.length)
 
 
 def playback():
-    return _page("RadarLink - Playback", PB_CSS, PB_BODY, PB_JS, page="/playback")
+    return _page("RadarLink - Playback", PB_CSS + wlay.PB_CSS, PB_BODY, PB_JS + wlay.PB_JS, page="/playback")

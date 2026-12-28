@@ -1,6 +1,6 @@
 # RadarLink
 
-**RadarLink by LCDR (L) WKMND Bandara** · v2.2.3 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
+**RadarLink by LCDR (L) WKMND Bandara** · v2.2.4 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
 
 Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture card (UVC, appears as a camera) and streams it over IP to a remote location.
 
@@ -22,6 +22,9 @@ Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture ca
 - **Less data** (2.2.0): the live page gets only the changed parts of the picture, four picture levels and a
   monthly data limit
 - **Handover between sites** (2.2.0): hand a track to the next radar site, accepted there by its operator
+- **Picture from a window or display** (2.2.4): a VNC window, a display or a marked area instead of a capture card, each with its own name and settings
+- **Frozen picture warning** (2.2.4): everybody is told when the radar picture stops changing
+- **Settings file** (2.2.4): export and import the whole set-up of a site as one text file
 - **Remote control output** (separate serial port to the radar keyboard), with strict safeguards
 - **OceanEye-ready**: `/api/site` describes the site and the picture geometry; every frame carries its capture time
 - About & help tab / page with the designer details and a user guide
@@ -48,25 +51,47 @@ From the Python source:
    **Network** tab: change the password. Then press **▶ Start streaming**.
 6. Optional: **System** tab → *Run RadarLink when Windows starts* + *Start streaming automatically*.
 
+**With a settings file:** at the first start choose **Import settings…**, pick the file, enter the administrator password of the file, check the list and press **Import**.
+The programs hold no site, contact or photo of anybody; these come only from such a file.
+
 Settings are saved in `radarlink_config.json`. `start_radarlink_console.bat` runs without a window (command-line mode).
 
 ## The window
 | Area | What it does |
 |---|---|
-| Top buttons | Start / Stop, Apply (restart with new settings), Save, open web viewer, save snapshot; LIVE / NO SIGNAL indicator |
-| Capture tab | Device detection & selection, resolution, MJPG mode, picture area (full / rectangle / radar circle), data box sensitivity |
+| Left side | Site name, radar picture, Start / Stop, Snapshot, web viewer, Settings, Save, Apply (restart with new settings), operator, web address, sign out, About |
+| Right side | LIVE / NOT CHANGING / NO SIGNAL, time, data rate, messages, tracks table; + Track, Mark, Range, Alerts, Show / Hide, zoom, Full screen |
+| Capture tab | Radar pictures (capture card, window, display, marked area), warning when the picture stops changing, device detection & selection, resolution, MJPG mode, picture area (full / rectangle / radar circle), data box sensitivity |
 | Stream tab | Frame rate, picture quality and size, time on video (apply at once), presets Local network / Standard / Satellite link, high-clarity picture, virtual camera |
 | Network tab | Listen address, port, users and sign-in, HTTPS, and the web addresses for viewers |
-| System tab | Snapshot archive folder & interval, autostart, run at Windows startup |
+| System tab | Export and import settings, go back to previous settings, snapshot archive folder & interval, autostart, run at Windows startup |
 | Serial tab | Radar serial port, baud rate, NMEA TCP port, live serial status |
 | Overlay tab | Range, orientation, north correction, vectors, collision warning, tracking, how alerts start, areas to ignore, site name & position |
 | Control tab | Control output port, commands, *Allow remote control* switch, local test terminal, replies and log |
 | About tab | Designer details, version, copyright and the user guide |
-| Status bar | Input resolution, fps, frame size, estimated bandwidth per viewer, viewers connected |
+
+The buttons are left and right of the radar, so that it uses the full height. When the radar is larger with the buttons above and below
+(for example the full picture on a 5:4 display), the window changes by itself. The same holds for the web page. Where each button is, is set only in
+`radarlink_layout.py` (window) and `radarlink_weblayout.py` (web page).
+
+### Radar pictures from a window or display (2.2.4)
+Administrator, **Capture** tab, **Radar pictures**, **Add…**:
+1. Enter a name and choose *Capture card*, *One window*, *Whole display* or *Marked area*.
+2. Press **Test picture**. For an area, drag a box round the radar. Click the radar centre, then a point on its edge.
+3. Enter the range and the antenna position, press **Save**, then **Use**.
+
+The operator chooses only the name. Each radar picture keeps its own circle, range, position, data boxes and areas; tracks end when the picture is changed.
+*One window* works behind other windows, but not minimised. *Whole display* and *Marked area* show everything in front of them and are black while
+the PC is locked. Radar pictures cannot be added or changed over the web.
+
+### Settings file (2.2.4)
+**System** tab: **Export settings…** writes one text file (not encrypted: keep it in a safe place). **Import settings…** asks for the administrator password of the file,
+shows what is in it, keeps the present settings as a backup and starts RadarLink again. *Another site* leaves out the name and position.
+Not in the file: relay site key, control password, recording keys and handover keys.
 
 ### Basic screen, administrator sign-in and operator
 Once the user list (Network tab) has an **admin with an own password**, RadarLink opens in the basic screen:
-capture device, Start / Stop, + Track, Mark, Snapshot, Full screen, operator, About. **Administrator sign-in** shows every
+radar picture, Start / Stop, + Track, Mark, Snapshot, Full screen, operator, About. **Administrator sign-in** shows every
 setting; it goes back by itself after 10 minutes without use. The first time you press **Sign out**, RadarLink asks you to set that password. Until then the window shows every setting.
 
 **Operator on duty** (number, rank, name) is optional and needs no password. It is saved with recordings,
@@ -80,7 +105,7 @@ Every user, also without the administrator sign-in, can choose for their own scr
   chose otherwise for the radar PC, web operators or web viewers (Overlay tab or Settings page). Tracks keep their alert
   colour and every alert is still written to the history.
 - **Snapshot**: with tracks and labels, or the radar picture only. The live picture does not change.
-- **Web address**: at the bottom of the basic screen, with Copy and a code for a phone camera; on the web page press your name, then **Web address**.
+- **Web address**: on the left of the window, with Copy and a code for a phone camera; on the web page press your name, then **Web address**.
   It follows a change of the IP address within about 15 seconds. The administrator is told, also when the certificate must be renewed.
 
 In full screen the menu is at the top and hides after 5 seconds.

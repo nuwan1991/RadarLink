@@ -127,9 +127,9 @@ class LiveEncoder:
                 fid, frame, t = g.frame_id, g.clean_frame, g.last_frame_time
             if g.stop_event.is_set():
                 return
-            if fid == last or frame is None:
+            same, last = fid == last, fid
+            if same or frame is None:                         # (last is set also without a picture: wait for the next one)
                 continue
-            last = fid
             now = time.time()
             for lv in self.levels.values():
                 if now - lv.asked > IDLE_S:

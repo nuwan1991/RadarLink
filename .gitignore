@@ -22,3 +22,8 @@ handover.json*
 /splash/
 /Credit_details/
 track_history*.csv
+/credit/
+/credit_before_import/
+settings_before_import.json
+RadarLink settings*.txt
+RadarLink contact details*.txt

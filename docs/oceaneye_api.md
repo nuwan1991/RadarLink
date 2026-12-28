@@ -106,7 +106,8 @@ OceanEye draws its own.
 
 ```json
 {"time_utc": "...", "uptime_s": 3600, "ok": true,
- "signal": {"ok": true, "fps": 3.5, "frame_age_s": 0.3, "frame_utc": "...", "width": 1280, "height": 1024, "device": 0},
+ "signal": {"ok": true, "fps": 3.5, "frame_age_s": 0.3, "frame_utc": "...", "width": 1280, "height": 1024, "device": 0,
+            "changing": true, "unchanged_s": 0},
  "serial": {"enabled": true, "connected": true, "rate": 9.5, "error": ""},
  "recording": {"on": true, "interval": 30, "count": 1200, "bytes": 52000000, "max_bytes": 5368709120,
                "oldest": 1797027189.8, "newest": 1797068659.8, "covers_days": 35.2, "error": ""},
@@ -118,7 +119,11 @@ OceanEye draws its own.
 
 `tracks.ai` (from 2.2.0): the AI's `state` is `off`, `missing`, `unapproved`, `error`, `waiting`, `running` or `slow`.
 
-`ok` is true when there is a live picture and the radar serial data is connected (if it is used).
+`ok` is true when there is a live picture that changes and the radar serial data is connected (if it is used).
+
+`signal.changing` (from 2.2.4) is false when the radar picture has stayed exactly the same for longer than the time set at the site
+(60 s unless changed); `unchanged_s` is for how many seconds, 0 while it changes. The picture may then be old although `signal.ok` is true:
+OceanEye should show "Radar picture is not changing".
 
 `program` (from RadarLink 2.0.0) is the result of the site's program-files check. It is `null` until the
 first check has finished, a few seconds after start-up.
