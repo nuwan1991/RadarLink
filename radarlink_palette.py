@@ -12,6 +12,7 @@ times smaller than JPEG.
 """
 import struct, zlib
 
+import cv2
 import numpy as np
 
 MIN_DIST = 48          # colours closer than this are treated as the same colour (noise)
@@ -54,7 +55,10 @@ class Palette:
 
     def png(self, frame, level=6):
         """BGR frame -> palette PNG bytes."""
-        idx = self.index(frame)
+        return self.write(self.index(frame), level)
+
+    def write(self, idx, level=6):
+        """Palette numbers (one per pixel) -> PNG bytes."""
         h, w = idx.shape
         per = 8 // self.bits
         if per > 1:                                     # pack several pixels per byte
@@ -75,6 +79,21 @@ class Palette:
 
     def hex(self):
         return ["#%02x%02x%02x" % (r, g, b) for b, g, r in self.colours]
+
+
+def read(png):
+    """Palette PNG bytes -> (palette numbers, colours), exact. None when it is not a palette PNG."""
+    i = png.find(b"PLTE", 0, 200)
+    img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR) if i > 0 else None
+    if img is None:
+        return None
+    n = struct.unpack(">I", png[i - 4:i])[0]
+    rgb = np.frombuffer(png[i + 4:i + 4 + n], np.uint8).reshape(-1, 3).astype(np.int32)
+    code = rgb[:, 0] << 16 | rgb[:, 1] << 8 | rgb[:, 2]
+    order = np.argsort(code, kind="stable")
+    f = img.astype(np.int32)
+    pos = np.searchsorted(code[order], f[:, :, 2] << 16 | f[:, :, 1] << 8 | f[:, :, 0])
+    return order[np.minimum(pos, len(order) - 1)].astype(np.uint8), [(int(b), int(g), int(r)) for r, g, b in rgb]
 
 
 def from_hex(values):

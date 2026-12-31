@@ -61,7 +61,7 @@ class VirtualCam:
         if a.vcam_source == "sent":
             with self.g.cond:
                 return self.g.clean_frame
-        return self.g.raw
+        return self.g.raw_out()
 
     def _run(self, stop):
         cam = None

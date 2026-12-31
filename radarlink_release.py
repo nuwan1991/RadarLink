@@ -43,6 +43,12 @@ def frozen():
     return bool(getattr(sys, "frozen", False))
 
 
+def single_file():
+    """True in the one-file RadarLink-Offline exe, which unpacks itself to a temporary folder at each start."""
+    inside = os.path.normcase(os.path.abspath(getattr(sys, "_MEIPASS", "")))
+    return frozen() and inside != os.path.normcase(os.path.join(program_dir(), "_internal"))
+
+
 def program_dir():
     return os.path.dirname(os.path.abspath(sys.executable if frozen() else __file__))
 
@@ -154,12 +160,14 @@ def installed_version(folder):
 
 
 def check_install(folder=None):
-    """The tamper check. state: ok | modified | unsigned | source."""
+    """The tamper check. state: ok | modified | unsigned | source | single."""
     folder = folder or program_dir()
     res = {"state": "source", "version": None, "changed": [], "missing": [], "extra": [],
            "checked": time.time(), "files": 0}
     if not frozen() and not os.path.exists(os.path.join(folder, MANIFEST)):
         return res                                     # running from the Python source: nothing to check
+    if single_file() and os.path.abspath(folder) == program_dir():
+        res["state"] = "single"; return res            # no separate program files to compare
     man, _, ok = read_manifest(folder)
     if not man:
         res["state"] = "unsigned"; return res
@@ -239,7 +247,7 @@ def install_update(path):
 def check_now():
     global LAST_CHECK
     try:
-        if frozen():
+        if frozen() and not single_file():
             try:
                 LAST_CHECK = run_helper(["--check-files"], timeout=300)
             except (OSError, ValueError, subprocess.SubprocessError):
@@ -258,6 +266,9 @@ def describe(res):
         return f"Program files check OK (version {res['version']}, {res['files']} files, signed)"
     if st == "source":
         return "Running from the Python source - the program files check applies to the installed program"
+    if st == "single":
+        return ("Single-file copy - the program files check and updates need the installed program. "
+                "To update this copy, replace the exe file")
     if st == "error":
         return f"The program files check could not run: {res.get('error')}"
     if st == "unsigned":
@@ -452,7 +463,8 @@ def undo_update(folder=None):
 def restart_program(args=()):
     """Start the (new) program; the caller then closes itself."""
     if frozen():
-        subprocess.Popen([sys.executable, *args], cwd=program_dir(), close_fds=True)
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")   # the one-file exe unpacks itself afresh
+        subprocess.Popen([sys.executable, *args], cwd=program_dir(), close_fds=True, env=env)
 
 
 # ---------------------------------------------------------------- Windows integration (installer)
@@ -493,7 +505,7 @@ def make_shortcuts(folder, desktop=True, start_menu=True):
     for path, args in items:
         lines += [f"$s = $w.CreateShortcut({_q(path)})", f"$s.TargetPath = {_q(exe)}",
                   f"$s.Arguments = {_q(args)}", f"$s.WorkingDirectory = {_q(folder)}",
-                  f"$s.IconLocation = {_q(exe + ',0')}", "$s.Save()"]
+                  f"$s.IconLocation = {_q(exe + (',1' if args == '--relay' else ',0'))}", "$s.Save()"]  # blue = relay
     return _ps("; ".join(lines))
 
 

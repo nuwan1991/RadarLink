@@ -14,3 +14,16 @@ certs/
 relay_config.json
 release/
 updates/
+operators.json*
+operator_log.csv
+security_log*.csv
+data_use.json*
+handover.json*
+/splash/
+/Credit_details/
+track_history*.csv
+/credit/
+/credit_before_import/
+settings_before_import.json
+RadarLink settings*.txt
+RadarLink contact details*.txt

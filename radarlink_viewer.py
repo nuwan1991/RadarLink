@@ -7,6 +7,8 @@ Usage: python radarlink_viewer.py http://SHIP_IP:8080/stream [--user u --passwor
 import argparse, datetime, os, time
 import cv2
 
+from radarlink_record import credit           # saved video and snapshots carry the credit strip
+
 p = argparse.ArgumentParser()
 p.add_argument("url"); p.add_argument("--user"); p.add_argument("--password", default="")
 p.add_argument("--record", help="save video to this .avi file")
@@ -28,17 +30,19 @@ while True:
         ok, frame = cap.read()
         if not ok:
             print("Stream lost, reconnecting..."); break
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if a.record:
+            pic = credit(frame, now)
             if writer is None:
-                h, w = frame.shape[:2]
+                h, w = pic.shape[:2]
                 writer = cv2.VideoWriter(a.record, cv2.VideoWriter_fourcc(*"MJPG"), 5, (w, h))
-            writer.write(frame)
+            writer.write(pic)
         cv2.imshow("RadarLink", frame)
         k = cv2.waitKey(1) & 0xFF
         if k == ord("s"):
             os.makedirs(a.snap_dir, exist_ok=True)
             fn = os.path.join(a.snap_dir, datetime.datetime.now().strftime("radar_%Y%m%d_%H%M%S.jpg"))
-            cv2.imwrite(fn, frame); print("Saved", fn)
+            cv2.imwrite(fn, credit(frame, now)); print("Saved", fn)
         elif k == ord("q"):
             if writer: writer.release()
             raise SystemExit

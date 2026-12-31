@@ -8,7 +8,7 @@ Picture processing done on the radar PC (it reduces bandwidth):
   * geometry of the radar circle in the sent picture (overlay + OceanEye)
   * optional burn-in of the target overlay and data boxes (option B)
 """
-import math, threading, time
+import functools, math, threading, time
 
 import cv2
 import numpy as np
@@ -41,6 +41,30 @@ def _crop_padded(frame, x, y, w, h):
     if sx1 > sx0 and sy1 > sy0:
         out[sy0 - y:sy1 - y, sx0 - x:sx1 - x] = frame[sy0:sy1, sx0:sx1]
     return out
+
+
+@functools.lru_cache(maxsize=400)
+def _letters(text, size, thick):
+    """(height above the line, margin, letters, letters with edge); labels stay the same for many pictures."""
+    (w, h), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, size, thick)
+    e = thick + 2
+    m = np.zeros((h + base + 2 * e, w + 2 * e), np.uint8)
+    cv2.putText(m, text, (e, h + e), cv2.FONT_HERSHEY_SIMPLEX, size, 255, thick, cv2.LINE_AA)
+    return h, e, m, cv2.dilate(m, np.ones((3, 3), np.uint8))
+
+
+def outlined(img, text, at, size, col, thick=1):
+    """Text with a dark edge, in place. The edge is grown from the letters themselves: text drawn again with a thicker
+    pen is wider in newer OpenCV versions, so it would not lie behind the letters."""
+    h, e, m, edge = _letters(text, round(float(size), 3), thick)
+    x0, y0 = int(at[0]) - e, int(at[1]) - h - e
+    x1, y1 = max(x0, 0), max(y0, 0)
+    part = img[y1:y0 + m.shape[0] if y0 + m.shape[0] > 0 else 0, x1:x0 + m.shape[1] if x0 + m.shape[1] > 0 else 0]
+    if not part.size:
+        return
+    cut = np.s_[y1 - y0:y1 - y0 + part.shape[0], x1 - x0:x1 - x0 + part.shape[1]]
+    edge, m = edge[cut].astype(np.uint16)[..., None], m[cut].astype(np.uint16)[..., None]
+    part[:] = (part * (255 - edge) // 255 * (255 - m) + np.array(col, np.uint32) * m) // 255
 
 
 def area_origin(a):
@@ -257,11 +281,11 @@ def project(targets, own, geom, a):
 COLOURS = {"normal": (80, 255, 80), "danger": (40, 40, 255), "stale": (160, 160, 160)}
 
 
-def draw_overlay(img, targets, own, geom, a):
+def draw_overlay(img, targets, own, geom, a, steady=False):
     """Burn the target overlay into a picture (option B)."""
     s = max(img.shape[1], img.shape[0]) / 800.0
     th = max(1, int(round(1.5 * s)))
-    blink = int(time.time() * 2) % 2 == 0
+    blink = steady or int(time.time() * 2) % 2 == 0
     for p in project(targets, own, geom, a):
         col = COLOURS[p["style"]]
         if p["style"] == "danger" and not blink:

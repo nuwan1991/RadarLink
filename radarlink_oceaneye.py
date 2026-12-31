@@ -12,7 +12,8 @@
 * Track alarms are included only when "Send track alarms to OceanEye" is on.
 See docs/oceaneye_api.md.
 """
-import datetime, hashlib, hmac, secrets, shutil, time, uuid
+import datetime, hashlib, hmac, secrets, shutil, threading, time, uuid
+import radarlink_operators as rops
 import radarlink_release as rrelease
 
 API_NAME = "radarlink-oceaneye"
@@ -34,9 +35,25 @@ def _hash(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def new_key(name):
-    """-> (record to store, key to show once)."""
-    key = "rlk_" + secrets.token_urlsafe(24)
+SHORT_KEY = 3                 # own keys, only while 'Short passwords (trial)' is on
+FAIL_LIMIT, FAIL_WINDOW, LOCK_SECONDS = 10, 300, 300     # wrong keys from one address -> locked out
+
+
+def check_own_key(key, keys=()):
+    """A key typed by the administrator (trial): -> the key, or ValueError."""
+    key = str(key or "")
+    if len(key) < SHORT_KEY:
+        raise ValueError(f"Keys need at least {SHORT_KEY} characters")
+    if len(key) > 64 or not all(33 <= ord(c) < 127 for c in key):
+        raise ValueError("Use only letters, digits and signs, without spaces (at most 64)")
+    if any(k.get("hash") == _hash(key) for k in keys):
+        raise ValueError("There is already a key like this one")
+    return key
+
+
+def new_key(name, key=None):
+    """-> (record to store, key to show once). key: typed by the administrator, else a random one."""
+    key = key or "rlk_" + secrets.token_urlsafe(24)
     rec = {"id": secrets.token_hex(3), "name": " ".join(str(name or "OceanEye").split())[:40],
            "hash": _hash(key), "created": utc_iso(time.time()), "enabled": True}
     return rec, key
@@ -82,13 +99,32 @@ class Usage:
     def __init__(self):
         self.last = {}            # key id -> (time, client, path)
         self.refused = []         # (time, client, reason)
+        self.fails = {}           # client -> times of wrong keys
+        self.lock = threading.Lock()
 
     def used(self, rec, client, path):
         self.last[rec["id"]] = (time.time(), client.removeprefix("::ffff:"), path)
 
-    def refuse(self, client, reason):
-        self.refused.append((time.time(), client.removeprefix("::ffff:"), reason))
-        del self.refused[:-50]
+    def refuse(self, client, reason, wrong=False):
+        """wrong: a key was given but is not right - counts towards the lock-out."""
+        client, now = client.removeprefix("::ffff:"), time.time()
+        with self.lock:
+            self.refused.append((now, client, reason))
+            del self.refused[:-50]
+            if wrong:
+                self.fails.setdefault(client, []).append(now)
+
+    def locked(self, client):
+        """True while this address is locked out: FAIL_LIMIT wrong keys within FAIL_WINDOW."""
+        client, now = client.removeprefix("::ffff:"), time.time()
+        with self.lock:
+            f = [t for t in self.fails.get(client, []) if now - t < max(FAIL_WINDOW, LOCK_SECONDS)]
+            if f:
+                self.fails[client] = f
+            else:
+                self.fails.pop(client, None)
+            recent = [t for t in f if now - t < FAIL_WINDOW]
+            return len(recent) >= FAIL_LIMIT and now - f[-1] < LOCK_SECONDS
 
 
 # ---------------------------------------------------------------- documents
@@ -120,12 +156,14 @@ def health(a, g, hub, stats, rec):
     except OSError:
         pass
     signal = bool(g.connected and t and now - t < 5)
+    frozen = g.frozen()                                      # the picture comes in but no longer changes
     ser = hub.status() if hub else {"enabled": False}
     trk = g.tracker
     alarms = trk.snapshot()[1] if trk else []
     return {"time_utc": utc_iso(now), "uptime_s": round(now - stats.get("started", now)),
-            "ok": signal and (not ser.get("enabled") or ser.get("connected", False)),
-            "signal": {"ok": signal, "fps": round(g.fps, 2), "frame_age_s": round(now - t, 2) if t else None,
+            "operator": rops.duty_of(a),
+            "ok": signal and not frozen and (not ser.get("enabled") or ser.get("connected", False)),
+            "signal": {"ok": signal, "changing": signal and not frozen, "unchanged_s": frozen, "fps": round(g.fps, 2), "frame_age_s": round(now - t, 2) if t else None,
                        "frame_utc": utc_iso(t) if t else None, "width": g.out_size[0], "height": g.out_size[1],
                        "device": a.device},
             "serial": {"enabled": bool(ser.get("enabled")), "connected": bool(ser.get("connected")),
@@ -134,19 +172,28 @@ def health(a, g, hub, stats, rec):
             "relay": {k: v for k, v in stats["relay"].status().items() if k != "fingerprint"} if stats.get("relay") else None,
             "program": rrelease.summary(rrelease.LAST_CHECK) if rrelease.LAST_CHECK else None,
             "viewers": stats.get("clients", 0),
-            "tracks": {"count": len(trk.tracks) if trk else 0,
+            "tracks": {"count": len(trk.tracks) if trk else 0, "groups": len(trk.groups) if trk else 0,
+                       "ai": {k: v for k, v in g.ai.status().items() if k in ("state", "name", "version")} if getattr(g, "ai", None) else None,
                        "alarms_active": sum(1 for x in alarms if x["active"])}}
 
 
-def targets(hub):
+def targets(a, g, hub):
+    """Radar data in one piece: operator, location, range, age of the picture and the radar's targets."""
     t, own = hub.state.snapshot_targets() if hub else ([], {})
-    return {"time_utc": utc_iso(time.time()), "own": own, "targets": t}
+    now, ft = time.time(), g.last_frame_time
+    geom = g.geometry() if g.out_size[0] else {}
+    return {"time_utc": utc_iso(now), "operator": rops.duty_of(a),
+            "site": {"name": a.site_name, "lat": a.site_lat, "lon": a.site_lon},
+            "range_nm": geom.get("range_nm", a.range_nm), "range_source": geom.get("range_source", "manual"),
+            "frame_age_s": round(now - ft, 2) if ft else None, "own": own, "targets": t}
 
 
 def tracks(a, g, hub):
     own = hub.state.snapshot_targets()[1] if hub else {}
-    tl, alarms = g.tracker.snapshot(None, own, (a.site_lat, a.site_lon)) if g.tracker else ([], [])
-    out = {"time_utc": utc_iso(time.time()), "tracks": tl, "alarms_enabled": bool(a.alarms_to_oceaneye)}
+    tl, alarms = g.tracker.snapshot(None, own, (a.site_lat, a.site_lon), trail=False) if g.tracker else ([], [])
+    out = {"time_utc": utc_iso(time.time()), "operator": rops.duty_of(a), "tracks": tl,
+           "groups": g.marks(trail=False)["groups"],
+           "alarms_enabled": bool(a.alarms_to_oceaneye)}
     if a.alarms_to_oceaneye:
         out["alarms"] = alarms
     return out
