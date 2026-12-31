@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 250" font-family="Segoe UI, Arial, sans-serif" font-size="13" text-anchor="middle">
+<rect width="760" height="250" fill="#fff"/>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" fill="#444"/></marker></defs>
+<g fill="#eef3fb" stroke="#1f5fbf" stroke-width="1.5">
+<rect x="10" y="100" width="100" height="54" rx="6"/><rect x="170" y="100" width="100" height="54" rx="6"/><rect x="170" y="14" width="100" height="46" rx="6"/>
+<rect x="330" y="100" width="100" height="54" rx="6"/><rect x="490" y="92" width="110" height="70" rx="6" fill="#dbe8fb" stroke-width="2.5"/>
+<rect x="655" y="24" width="95" height="46" rx="6"/><rect x="655" y="104" width="95" height="46" rx="6"/><rect x="655" y="184" width="95" height="46" rx="6"/></g>
+<g fill="none" stroke="#444" stroke-width="1.6" marker-end="url(#a)">
+<path d="M110 127H168"/><path d="M220 100V62"/><path d="M270 127H328"/><path d="M430 127H488"/>
+<path d="M600 112L653 52"/><path d="M600 127H653"/><path d="M600 142L653 204"/><path d="M60 154V212H545V164" stroke-dasharray="5 4"/></g>
+<g fill="#111"><text x="60" y="132" font-weight="600">Radar</text><text x="220" y="132" font-weight="600">Splitter</text><text x="220" y="42">Radar display</text>
+<text x="380" y="132" font-weight="600">Capture card</text><text x="545" y="122" font-weight="600">Radar</text><text x="545" y="138" font-weight="600">computer</text><text x="545" y="154" font-size="11">RadarLink</text>
+<text x="702" y="52">Viewer</text><text x="702" y="132">Viewer</text><text x="702" y="205">Operations</text><text x="702" y="220">room</text></g>
+<g fill="#444" font-size="11"><text x="139" y="119">video</text><text x="299" y="119">video</text><text x="459" y="119">USB</text><text x="612" y="82">network</text><text x="300" y="206">serial data, optional (range, targets)</text></g>
+</svg>
