@@ -1,6 +1,6 @@
 # RadarLink
 
-**RadarLink by LCDR (L) WKMND Bandara** · v2.2.4 · © 2026 LCDR (L) WKMND Bandara. All rights reserved. See [LICENSE](LICENSE).
+**RadarLink by Nuwan Bandara** · v2.2.4 · © 2026 Nuwan Bandara. All rights reserved. See [LICENSE](LICENSE).
 
 Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture card (UVC, appears as a camera) and streams it over IP to a remote location.
 
@@ -306,4 +306,4 @@ circle in picture pixels (`cx`, `cy`, `r`) with range, orientation and north cor
 - RadarLink is an independent tool and is not affiliated with Furuno.
 
 ---
-© 2026 LCDR (L) WKMND Bandara. All rights reserved. Unauthorised copying, modification or distribution is not permitted.
+© 2026 Nuwan Bandara. All rights reserved. Unauthorised copying, modification or distribution is not permitted.
