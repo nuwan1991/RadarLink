@@ -40,6 +40,8 @@ Captures the radar picture (e.g. Furuno FAR-2157) through a USB video capture ca
 ![RadarLink window](docs/screenshot.png)
 
 ## Install (Windows, radar-side PC)
+**Technician manual:** [docs/manual/technician-manual.md](docs/manual/technician-manual.md) - installation, site set-up, tests, care and troubleshooting, step by step with pictures.
+
 **Easiest:** run `RadarLink-Setup-<version>.exe` (no Python needed) - see [docs/packaging.md](docs/packaging.md) for the installer, the program files check and updates.
 
 From the Python source:
